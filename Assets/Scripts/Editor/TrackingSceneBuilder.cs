@@ -21,16 +21,11 @@ namespace SportsMayhem.EditorTools
         [MenuItem("Sports Mayhem/Create Tracking Test Scene")]
         public static void CreateScene()
         {
-            if (File.Exists(ScenePath) &&
-                !EditorUtility.DisplayDialog("Tracking Test Scene", $"{ScenePath} already exists. Replace it?", "Replace", "Cancel"))
-            {
-                return;
-            }
-            if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
-
+            if (!ConfirmReplace(ScenePath)) return;
+            PrefabLibrary.EnsureAll();
             var scene = EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single);
 
-            // Third-person camera behind and above the robot, looking forward (+z): you see your avatar from behind.
+            // Third-person camera behind and above the character, looking forward (+z).
             var camera = Camera.main;
             if (camera != null)
             {
@@ -40,22 +35,15 @@ namespace SportsMayhem.EditorTools
             }
 
             var (tracker, _, modelsFound) = CreateTrackingRig();
+            CreatePlayer(tracker, bodyOpacity: 1f);
 
-            var robot = new GameObject("Robot Avatar");
-            robot.transform.position = new Vector3(0f, 1.4f, 0f); // shoulder height
-            SetReferences(robot.AddComponent<RobotAvatar>(), ("tracker", tracker));
-
-            // Small debug stick figure off to the side (raw tracking, for comparison with the robot).
+            // Small debug stick figure off to the side (raw tracking, for comparison with the character).
             var figure = new GameObject("Pose Debug View");
             figure.transform.position = new Vector3(1.3f, 1.5f, 0.6f);
             figure.transform.localScale = Vector3.one * 0.5f;
-            var view = figure.AddComponent<PoseDebugView>();
-            SetReferences(view, ("tracker", tracker));
+            SetReferences(figure.AddComponent<PoseDebugView>(), ("tracker", tracker));
 
-            var floor = GameObject.CreatePrimitive(PrimitiveType.Plane);
-            floor.name = "Floor";
-            floor.transform.localScale = new Vector3(2f, 1f, 2f);
-
+            PlacePrefab(PrefabLibrary.Floor, Vector3.zero);
             new GameObject("Performance HUD").AddComponent<PerformanceHud>();
 
             SaveAndReport(scene, ScenePath, modelsFound);
@@ -64,32 +52,19 @@ namespace SportsMayhem.EditorTools
         [MenuItem("Sports Mayhem/Create Boxing Scene")]
         public static void CreateBoxingScene()
         {
-            if (File.Exists(BoxingScenePath) &&
-                !EditorUtility.DisplayDialog("Boxing Scene", $"{BoxingScenePath} already exists. Replace it?", "Replace", "Cancel"))
-            {
-                return;
-            }
-            if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
-
+            if (!ConfirmReplace(BoxingScenePath)) return;
+            PrefabLibrary.EnsureAll();
             var scene = EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single);
             var (tracker, calibration, modelsFound) = CreateTrackingRig();
 
-            // Player: seen from behind (third person, like Wii Sports Boxing), drawn see-through so the
+            // Player seen from behind (third person, like Wii Sports Boxing), drawn see-through so the
             // opponent stays visible. Gloves stay solid.
-            var player = new GameObject("Player Robot");
-            player.transform.position = new Vector3(0f, 1.4f, 0f);
-            var avatar = player.AddComponent<RobotAvatar>();
-            SetReferences(avatar, ("tracker", tracker), ("ghostMaterial", GetOrCreateGhostMaterial()));
-            SetFloat(avatar, "bodyOpacity", 0.35f);
-            // Longer arms than the default robot so punches visibly reach the opponent.
-            SetFloat(avatar, "upperArmLength", 0.36f);
-            SetFloat(avatar, "forearmLength", 0.36f);
+            var avatar = CreatePlayer(tracker, bodyOpacity: 0.35f);
 
             var camera = Camera.main;
             BoxingCamera boxingCamera = null;
             if (camera != null)
             {
-                // Behind and above the player's robot, looking past it at the opponent.
                 camera.transform.SetPositionAndRotation(new Vector3(0f, 2.1f, -1.5f), Quaternion.Euler(12f, 0f, 0f));
                 camera.fieldOfView = 60f;
                 camera.nearClipPlane = 0.1f;
@@ -100,12 +75,13 @@ namespace SportsMayhem.EditorTools
                 SetFloat(boxingCamera, "followBody", 0.6f);
             }
 
-            // Opponent faces the player.
+            // Opponent faces the player. Its look comes from its Character Prefab field.
             var opponentObject = new GameObject("Opponent");
             opponentObject.transform.SetPositionAndRotation(new Vector3(0f, 1.4f, 1.0f), Quaternion.Euler(0f, 180f, 0f));
             var opponent = opponentObject.AddComponent<BoxingOpponent>();
+            SetReferences(opponent, ("characterPrefab", PrefabLibrary.OpponentRobot));
 
-            new GameObject("Ring").AddComponent<BoxingRing>();
+            PlacePrefab(PrefabLibrary.BoxingRing, Vector3.zero);
 
             var game = new GameObject("Boxing");
             var punches = game.AddComponent<PunchDetector>();
@@ -122,6 +98,36 @@ namespace SportsMayhem.EditorTools
             new GameObject("Performance HUD").AddComponent<PerformanceHud>();
 
             SaveAndReport(scene, BoxingScenePath, modelsFound);
+        }
+
+        [MenuItem("Sports Mayhem/Clear Saved Calibration")]
+        public static void ClearCalibration()
+        {
+            PlayerCalibration.Clear();
+            Debug.Log("[Sports Mayhem] Saved calibration cleared. Calibration will run on the next Play.");
+        }
+
+        [MenuItem("Sports Mayhem/Open Pose Recordings Folder")]
+        public static void OpenRecordingsFolder()
+        {
+            Directory.CreateDirectory(PoseRecorder.RecordingsFolder);
+            EditorUtility.RevealInFinder(PoseRecorder.RecordingsFolder);
+        }
+
+        // ---------- Building blocks ----------
+
+        /// <summary>
+        /// The player: an empty "Player" object with the driver. The look comes from its Character Prefab
+        /// field (PlayerRobot by default): swap that field to change the model.
+        /// </summary>
+        private static PlayerAvatarDriver CreatePlayer(PoseTracker tracker, float bodyOpacity)
+        {
+            var player = new GameObject("Player");
+            player.transform.position = new Vector3(0f, 1.4f, 0f); // shoulder height
+            var driver = player.AddComponent<PlayerAvatarDriver>();
+            SetReferences(driver, ("tracker", tracker), ("characterPrefab", PrefabLibrary.PlayerRobot), ("ghostMaterial", PrefabLibrary.GhostMaterial));
+            SetFloat(driver, "bodyOpacity", bodyOpacity);
+            return driver;
         }
 
         /// <summary>Camera tracking, smoothing, recorder and calibration: shared by every scene.</summary>
@@ -143,6 +149,23 @@ namespace SportsMayhem.EditorTools
             return (tracker, calibration, lite != null && full != null);
         }
 
+        private static void PlacePrefab(GameObject prefab, Vector3 position)
+        {
+            if (prefab == null) return;
+            var instance = (GameObject)PrefabUtility.InstantiatePrefab(prefab);
+            instance.transform.position = position;
+        }
+
+        private static bool ConfirmReplace(string path)
+        {
+            if (File.Exists(path) &&
+                !EditorUtility.DisplayDialog("Sports Mayhem", $"{path} already exists. Replace it?", "Replace", "Cancel"))
+            {
+                return false;
+            }
+            return EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo();
+        }
+
         private static void SaveAndReport(UnityEngine.SceneManagement.Scene scene, string path, bool modelsFound)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path));
@@ -160,20 +183,6 @@ namespace SportsMayhem.EditorTools
             {
                 Debug.Log($"[Sports Mayhem] Created {path} and made it the first scene in the build.");
             }
-        }
-
-        [MenuItem("Sports Mayhem/Clear Saved Calibration")]
-        public static void ClearCalibration()
-        {
-            PlayerCalibration.Clear();
-            Debug.Log("[Sports Mayhem] Saved calibration cleared. Calibration will run on the next Play.");
-        }
-
-        [MenuItem("Sports Mayhem/Open Pose Recordings Folder")]
-        public static void OpenRecordingsFolder()
-        {
-            Directory.CreateDirectory(PoseRecorder.RecordingsFolder);
-            EditorUtility.RevealInFinder(PoseRecorder.RecordingsFolder);
         }
 
         private static TextAsset FindModel(string fileName)
@@ -202,55 +211,6 @@ namespace SportsMayhem.EditorTools
                 }
                 property.objectReferenceValue = value;
             }
-            serialized.ApplyModifiedPropertiesWithoutUndo();
-        }
-
-        /// <summary>
-        /// Transparent URP Lit material for see-through avatars. Saved as an asset so Android builds
-        /// include the transparent shader variant.
-        /// </summary>
-        private static Material GetOrCreateGhostMaterial()
-        {
-            const string path = "Assets/Materials/AvatarGhost.mat";
-            var existing = AssetDatabase.LoadAssetAtPath<Material>(path);
-            if (existing != null) return existing;
-
-            var shader = Shader.Find("Universal Render Pipeline/Lit");
-            if (shader == null)
-            {
-                Debug.LogWarning("[Sports Mayhem] URP Lit shader not found; the player robot will be solid.");
-                return null;
-            }
-
-            var material = new Material(shader) { name = "AvatarGhost" };
-            material.SetFloat("_Surface", 1f); // Transparent
-            material.SetFloat("_Blend", 0f);   // Alpha
-            material.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
-            material.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
-            material.SetFloat("_SrcBlendAlpha", (float)UnityEngine.Rendering.BlendMode.One);
-            material.SetFloat("_DstBlendAlpha", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
-            material.SetFloat("_ZWrite", 0f);
-            material.SetOverrideTag("RenderType", "Transparent");
-            material.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
-            material.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
-            material.color = new Color(1f, 1f, 1f, 0.35f);
-
-            Directory.CreateDirectory("Assets/Materials");
-            AssetDatabase.CreateAsset(material, path);
-            AssetDatabase.SaveAssets();
-            return material;
-        }
-
-        private static void SetBool(Object target, string field, bool value)
-        {
-            var serialized = new SerializedObject(target);
-            var property = serialized.FindProperty(field);
-            if (property == null)
-            {
-                Debug.LogError($"[Sports Mayhem] Field '{field}' not found on {target.GetType().Name}.");
-                return;
-            }
-            property.boolValue = value;
             serialized.ApplyModifiedPropertiesWithoutUndo();
         }
 

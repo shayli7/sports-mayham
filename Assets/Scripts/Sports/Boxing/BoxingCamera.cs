@@ -4,12 +4,12 @@ using UnityEngine;
 namespace SportsMayhem.Boxing
 {
     /// <summary>
-    /// First-person boxing camera at the player's head. Follows side steps and ducks (so dodging
+    /// Boxing camera (placed behind the player in the scene). Follows side steps and ducks (so dodging
     /// visibly moves you) and adds shake. Put it on the Main Camera.
     /// </summary>
     public sealed class BoxingCamera : MonoBehaviour
     {
-        [SerializeField] private RobotAvatar avatar;
+        [SerializeField] private PlayerAvatarDriver avatar;
         [Tooltip("How much of the avatar's side-step / duck the camera follows.")]
         [Range(0f, 1.5f)] [SerializeField] private float followBody = 1f;
         [SerializeField] private float maxShake = 0.25f;

@@ -52,11 +52,9 @@ namespace SportsMayhem.Boxing
         [SerializeField] private Tuning hard = new Tuning { windUp = 0.6f, thinkTime = new Vector2(0.8f, 1.6f), attackChance = 0.7f, recoverTime = 0.6f, damage = 13f };
 
         [Header("Look")]
-        [Tooltip("Optional 3D models (head, torso, gloves) replacing the placeholder shapes.")]
-        [SerializeField] private CharacterSkin skin;
-        [SerializeField] private Color bodyColor = new Color(0.25f, 0.22f, 0.3f);
-        [SerializeField] private Color accentColor = new Color(0.65f, 0.2f, 0.9f);
-        [SerializeField] private Color gloveColor = new Color(0.9f, 0.9f, 0.2f);
+        [Tooltip("The opponent's model. Used when this object has no CharacterRig child already.")]
+        [SerializeField] private CharacterRig characterPrefab;
+        [Tooltip("Gloves glow this color while winding up an attack.")]
         [SerializeField] private Color windUpColor = new Color(1f, 0.15f, 0.1f);
 
         public State CurrentState { get; private set; } = State.Inactive;
@@ -75,14 +73,14 @@ namespace SportsMayhem.Boxing
         private float _recentHitTimer;
         private float _extraGuardChance;
 
-        private Transform _body, _head, _leftGlove, _rightGlove;
+        private CharacterRig _rig;
+        private Transform _root, _head, _leftGlove, _rightGlove;
+        private Vector3 _headBase;
         private Renderer[] _leftGloveRenderers, _rightGloveRenderers;
         private Color[] _leftGloveColors, _rightGloveColors;
         private Vector3 _headKick;      // hit reaction offset, springs back to zero
         private float _bob;
         private float _downAmount;      // 0 standing .. 1 on the floor
-
-        private static readonly Vector3 HeadBase = new Vector3(0f, 0.12f, 0f);
 
         // Glove poses in local space (+z towards the player).
         private static readonly Vector3 GuardLeft = new Vector3(-0.12f, 0.22f, 0.22f);
@@ -94,7 +92,7 @@ namespace SportsMayhem.Boxing
 
         private void Awake()
         {
-            Build();
+            SetUpCharacter();
             SetDifficulty(Difficulty.Normal);
         }
 
@@ -192,6 +190,7 @@ namespace SportsMayhem.Boxing
 
         private void Update()
         {
+            if (_rig == null) return;
             var dt = Time.deltaTime;
             _stateTime += dt;
             _bob += dt;
@@ -266,58 +265,33 @@ namespace SportsMayhem.Boxing
 
         // ---------- Visuals ----------
 
-        private void Build()
+        private void SetUpCharacter()
         {
-            _body = new GameObject("Body").transform;
-            _body.SetParent(transform, false);
+            _rig = GetComponentInChildren<CharacterRig>();
+            if (_rig == null && characterPrefab != null) _rig = Instantiate(characterPrefab, transform, false);
 
-            var scale = skin != null ? skin.partScale : 1f;
-            if (skin != null && skin.torso != null)
+            var problem = _rig == null ? "No character: assign Character Prefab" : _rig.FindProblem();
+            if (problem != null)
             {
-                CharacterSkin.Spawn(skin.torso, _body, "Torso Model", scale);
-            }
-            else
-            {
-                Part(PrimitiveType.Cube, "Chest", _body, new Vector3(0f, -0.25f, 0f), new Vector3(0.5f, 0.5f, 0.32f), bodyColor);
-                Part(PrimitiveType.Cube, "Chest Plate", _body, new Vector3(0f, -0.2f, 0.165f), new Vector3(0.3f, 0.2f, 0.02f), accentColor);
-                Part(PrimitiveType.Cylinder, "Waist", _body, new Vector3(0f, -0.58f, 0f), new Vector3(0.3f, 0.08f, 0.3f), accentColor);
-                Part(PrimitiveType.Sphere, "Left Shoulder", _body, new Vector3(-0.27f, 0f, 0f), Vector3.one * 0.16f, accentColor);
-                Part(PrimitiveType.Sphere, "Right Shoulder", _body, new Vector3(0.27f, 0f, 0f), Vector3.one * 0.16f, accentColor);
+                Debug.LogError($"[{nameof(BoxingOpponent)}] {problem}.", this);
+                enabled = false;
+                return;
             }
 
-            // Head pivot at the base of the neck (same convention as the player's robot and Character Skins).
-            _head = new GameObject("Head").transform;
-            _head.SetParent(_body, false);
-            _head.localPosition = HeadBase;
-            if (skin != null && skin.head != null)
-            {
-                CharacterSkin.Spawn(skin.head, _head, "Head Model", scale);
-            }
-            else
-            {
-                Part(PrimitiveType.Sphere, "Skull", _head, new Vector3(0f, 0.15f, 0f), new Vector3(0.3f, 0.3f, 0.3f), bodyColor);
-                Part(PrimitiveType.Cube, "Eye Bar", _head, new Vector3(0f, 0.17f, 0.13f), new Vector3(0.22f, 0.06f, 0.05f), windUpColor);
-                Part(PrimitiveType.Cube, "Crest", _head, new Vector3(0f, 0.32f, 0f), new Vector3(0.04f, 0.1f, 0.25f), accentColor);
-            }
-
-            _leftGlove = Glove("Left Glove", GuardLeft, skin != null ? skin.leftGlove : null, false, scale);
-            var rightModel = skin != null ? (skin.rightGlove != null ? skin.rightGlove : skin.leftGlove) : null;
-            _rightGlove = Glove("Right Glove", GuardRight, rightModel, skin != null && skin.rightGlove == null && skin.leftGlove != null, scale);
+            _root = _rig.transform;
+            _root.localPosition = Vector3.zero;
+            _root.localRotation = Quaternion.identity;
+            _head = _rig.head;
+            _headBase = _head.localPosition;
+            _leftGlove = _rig.leftGlove;
+            _rightGlove = _rig.rightGlove;
+            _leftGlove.localPosition = GuardLeft;
+            _rightGlove.localPosition = GuardRight;
 
             _leftGloveRenderers = _leftGlove.GetComponentsInChildren<Renderer>();
             _rightGloveRenderers = _rightGlove.GetComponentsInChildren<Renderer>();
             _leftGloveColors = BaseColors(_leftGloveRenderers);
             _rightGloveColors = BaseColors(_rightGloveRenderers);
-        }
-
-        private Transform Glove(string gloveName, Vector3 position, GameObject model, bool mirror, float scale)
-        {
-            var glove = new GameObject(gloveName).transform;
-            glove.SetParent(_body, false);
-            glove.localPosition = position;
-            if (model != null) CharacterSkin.Spawn(model, glove, gloveName + " Model", scale, mirror);
-            else Part(PrimitiveType.Sphere, "Fist", glove, Vector3.zero, new Vector3(0.17f, 0.15f, 0.2f), gloveColor);
-            return glove;
         }
 
         private static Color[] BaseColors(Renderer[] renderers)
@@ -334,19 +308,6 @@ namespace SportsMayhem.Boxing
             {
                 renderers[i].material.color = Color.Lerp(baseColors[i], windUpColor, glow);
             }
-        }
-
-        private static Transform Part(PrimitiveType type, string partName, Transform parent, Vector3 position, Vector3 scale, Color color)
-        {
-            var go = GameObject.CreatePrimitive(type);
-            go.name = partName;
-            Destroy(go.GetComponent<Collider>());
-            var t = go.transform;
-            t.SetParent(parent, false);
-            t.localPosition = position;
-            t.localScale = scale;
-            go.GetComponent<Renderer>().material.color = color;
-            return t;
         }
 
         private void Animate(float dt)
@@ -417,15 +378,29 @@ namespace SportsMayhem.Boxing
 
             // Hit reaction springs back; idle bob; stagger wobble; knockdown fall.
             _headKick = Vector3.Lerp(_headKick, Vector3.zero, 1f - Mathf.Exp(-8f * dt));
-            _head.localPosition = HeadBase + _headKick;
+            _head.localPosition = _headBase + _headKick;
 
             var down = CurrentState == State.KnockedDown ? 1f : 0f;
             _downAmount = Mathf.MoveTowards(_downAmount, down, dt * (down > _downAmount ? 2f : 1f));
 
             var wobble = CurrentState == State.Staggered ? Mathf.Sin(_stateTime * 12f) * 8f : 0f;
             var bob = CurrentState == State.Inactive || CurrentState == State.KnockedDown ? 0f : Mathf.Sin(_bob * 3f) * 0.02f;
-            _body.localPosition = new Vector3(0f, bob - _downAmount * 0.6f, -_downAmount * 0.3f) + _headKick * 0.3f;
-            _body.localRotation = Quaternion.Euler(-_downAmount * 70f + _headKick.z * 60f, 0f, wobble + _headKick.x * -80f);
+            _root.localPosition = new Vector3(0f, bob - _downAmount * 0.6f, -_downAmount * 0.3f) + _headKick * 0.3f;
+            _root.localRotation = Quaternion.Euler(-_downAmount * 70f + _headKick.z * 60f, 0f, wobble + _headKick.x * -80f);
+
+            // Arms (if the model has them) reach from the shoulders to the gloves.
+            PlaceArm(-1f, _leftGlove.localPosition, _rig.leftUpperArm, _rig.leftForearm);
+            PlaceArm(+1f, _rightGlove.localPosition, _rig.rightUpperArm, _rig.rightForearm);
+        }
+
+        private void PlaceArm(float side, Vector3 glove, Transform upperArm, Transform forearm)
+        {
+            if (upperArm == null && forearm == null) return;
+            var shoulder = _rig.ShoulderPosition(side, Quaternion.identity);
+            var pole = shoulder + new Vector3(side * 0.25f, -0.3f, -0.1f);
+            var elbow = Avatar.TwoBoneIK.Solve(shoulder, glove, _rig.upperArmLength, _rig.forearmLength, pole, out var reached);
+            _rig.PlaceLimb(upperArm, shoulder, elbow);
+            _rig.PlaceLimb(forearm, elbow, reached);
         }
     }
 }
