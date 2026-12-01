@@ -1,7 +1,9 @@
 using System.IO;
 using System.Linq;
 using SportsMayhem.Avatar;
+using SportsMayhem.Boxing;
 using SportsMayhem.Calibration;
+using SportsMayhem.Gestures;
 using SportsMayhem.Tracking;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -9,10 +11,11 @@ using UnityEngine;
 
 namespace SportsMayhem.EditorTools
 {
-    /// <summary>Menu: Sports Mayhem > Create Tracking Test Scene.</summary>
+    /// <summary>Menu: Sports Mayhem > Create Tracking Test Scene / Create Boxing Scene.</summary>
     public static class TrackingSceneBuilder
     {
         private const string ScenePath = "Assets/Scenes/TrackingTest.unity";
+        private const string BoxingScenePath = "Assets/Scenes/Boxing.unity";
         private const string MediaPipePackageFolder = "Packages/com.github.homuler.mediapipe";
 
         [MenuItem("Sports Mayhem/Create Tracking Test Scene")]
@@ -36,20 +39,7 @@ namespace SportsMayhem.EditorTools
                 camera.backgroundColor = new Color(0.12f, 0.13f, 0.16f);
             }
 
-            var tracking = new GameObject("Tracking");
-            var live = tracking.AddComponent<MediaPipePoseSource>();
-            var playback = tracking.AddComponent<PlaybackPoseSource>();
-            var tracker = tracking.AddComponent<PoseTracker>();
-            var recorder = tracking.AddComponent<PoseRecorder>();
-
-            var lite = FindModel("pose_landmarker_lite");
-            var full = FindModel("pose_landmarker_full");
-            SetReferences(live, ("liteModel", lite), ("fullModel", full));
-            SetReferences(tracker, ("liveSource", live), ("playbackSource", playback));
-            SetReferences(recorder, ("tracker", tracker));
-
-            var calibration = tracking.AddComponent<CalibrationController>();
-            SetReferences(calibration, ("tracker", tracker));
+            var (tracker, _, modelsFound) = CreateTrackingRig();
 
             var robot = new GameObject("Robot Avatar");
             robot.transform.position = new Vector3(0f, 1.4f, 0f); // shoulder height
@@ -68,20 +58,104 @@ namespace SportsMayhem.EditorTools
 
             new GameObject("Performance HUD").AddComponent<PerformanceHud>();
 
-            Directory.CreateDirectory(Path.GetDirectoryName(ScenePath));
-            EditorSceneManager.SaveScene(scene, ScenePath);
-            AddToBuildSettingsFirst(ScenePath);
+            SaveAndReport(scene, ScenePath, modelsFound);
+        }
 
-            if (lite == null || full == null)
+        [MenuItem("Sports Mayhem/Create Boxing Scene")]
+        public static void CreateBoxingScene()
+        {
+            if (File.Exists(BoxingScenePath) &&
+                !EditorUtility.DisplayDialog("Boxing Scene", $"{BoxingScenePath} already exists. Replace it?", "Replace", "Cancel"))
             {
-                EditorUtility.DisplayDialog("Tracking Test Scene",
+                return;
+            }
+            if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
+
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single);
+            var (tracker, calibration, modelsFound) = CreateTrackingRig();
+
+            // Player: first person. Only the robot's arms and gloves are shown, in front of the camera.
+            var player = new GameObject("Player Robot");
+            player.transform.position = new Vector3(0f, 1.4f, 0f);
+            var avatar = player.AddComponent<RobotAvatar>();
+            SetReferences(avatar, ("tracker", tracker));
+            SetBool(avatar, "showBody", false);
+            // Longer arms than the default robot so punches visibly reach the opponent.
+            SetFloat(avatar, "upperArmLength", 0.36f);
+            SetFloat(avatar, "forearmLength", 0.36f);
+
+            var camera = Camera.main;
+            BoxingCamera boxingCamera = null;
+            if (camera != null)
+            {
+                camera.transform.SetPositionAndRotation(new Vector3(0f, 1.62f, -0.2f), Quaternion.Euler(4f, 0f, 0f));
+                camera.fieldOfView = 70f;
+                camera.nearClipPlane = 0.05f;
+                camera.clearFlags = CameraClearFlags.SolidColor;
+                camera.backgroundColor = new Color(0.05f, 0.05f, 0.08f);
+                boxingCamera = camera.gameObject.AddComponent<BoxingCamera>();
+                SetReferences(boxingCamera, ("avatar", avatar));
+            }
+
+            // Opponent faces the player.
+            var opponentObject = new GameObject("Opponent");
+            opponentObject.transform.SetPositionAndRotation(new Vector3(0f, 1.4f, 0.95f), Quaternion.Euler(0f, 180f, 0f));
+            var opponent = opponentObject.AddComponent<BoxingOpponent>();
+
+            new GameObject("Ring").AddComponent<BoxingRing>();
+
+            var game = new GameObject("Boxing");
+            var punches = game.AddComponent<PunchDetector>();
+            var defense = game.AddComponent<DefenseDetector>();
+            var match = game.AddComponent<BoxingMatch>();
+            var feel = game.AddComponent<BoxingFeel>();
+            var hud = game.AddComponent<BoxingHud>();
+            SetReferences(punches, ("tracker", tracker));
+            SetReferences(defense, ("tracker", tracker));
+            SetReferences(match, ("calibration", calibration), ("punches", punches), ("defense", defense), ("opponent", opponent));
+            SetReferences(feel, ("match", match), ("calibration", calibration), ("boxingCamera", boxingCamera));
+            SetReferences(hud, ("match", match), ("feel", feel), ("calibration", calibration));
+
+            new GameObject("Performance HUD").AddComponent<PerformanceHud>();
+
+            SaveAndReport(scene, BoxingScenePath, modelsFound);
+        }
+
+        /// <summary>Camera tracking, smoothing, recorder and calibration: shared by every scene.</summary>
+        private static (PoseTracker tracker, CalibrationController calibration, bool modelsFound) CreateTrackingRig()
+        {
+            var tracking = new GameObject("Tracking");
+            var live = tracking.AddComponent<MediaPipePoseSource>();
+            var playback = tracking.AddComponent<PlaybackPoseSource>();
+            var tracker = tracking.AddComponent<PoseTracker>();
+            var recorder = tracking.AddComponent<PoseRecorder>();
+            var calibration = tracking.AddComponent<CalibrationController>();
+
+            var lite = FindModel("pose_landmarker_lite");
+            var full = FindModel("pose_landmarker_full");
+            SetReferences(live, ("liteModel", lite), ("fullModel", full));
+            SetReferences(tracker, ("liveSource", live), ("playbackSource", playback));
+            SetReferences(recorder, ("tracker", tracker));
+            SetReferences(calibration, ("tracker", tracker));
+            return (tracker, calibration, lite != null && full != null);
+        }
+
+        private static void SaveAndReport(UnityEngine.SceneManagement.Scene scene, string path, bool modelsFound)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            EditorSceneManager.SaveScene(scene, path);
+            AddToBuildSettingsFirst(path);
+
+            if (!modelsFound)
+            {
+                EditorUtility.DisplayDialog("Sports Mayhem",
                     "Scene created, but the pose models were not found.\n\n" +
                     "Select the 'Tracking' object and drag pose_landmarker_lite.bytes and pose_landmarker_full.bytes " +
                     "(from Packages > MediaPipe Unity Plugin) into Media Pipe Pose Source.", "OK");
             }
             else
             {
-                Debug.Log($"[Sports Mayhem] Created {ScenePath} and made it the first scene in the build.");
+                Debug.Log($"[Sports Mayhem] Created {path} and made it the first scene in the build.");
             }
         }
 
@@ -125,6 +199,32 @@ namespace SportsMayhem.EditorTools
                 }
                 property.objectReferenceValue = value;
             }
+            serialized.ApplyModifiedPropertiesWithoutUndo();
+        }
+
+        private static void SetBool(Object target, string field, bool value)
+        {
+            var serialized = new SerializedObject(target);
+            var property = serialized.FindProperty(field);
+            if (property == null)
+            {
+                Debug.LogError($"[Sports Mayhem] Field '{field}' not found on {target.GetType().Name}.");
+                return;
+            }
+            property.boolValue = value;
+            serialized.ApplyModifiedPropertiesWithoutUndo();
+        }
+
+        private static void SetFloat(Object target, string field, float value)
+        {
+            var serialized = new SerializedObject(target);
+            var property = serialized.FindProperty(field);
+            if (property == null)
+            {
+                Debug.LogError($"[Sports Mayhem] Field '{field}' not found on {target.GetType().Name}.");
+                return;
+            }
+            property.floatValue = value;
             serialized.ApplyModifiedPropertiesWithoutUndo();
         }
 

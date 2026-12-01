@@ -50,6 +50,23 @@ namespace SportsMayhem.Calibration
             Mathf.Abs(pose.ScreenPoint(PoseJoint.RightShoulder).x - pose.ScreenPoint(PoseJoint.LeftShoulder).x);
 
         /// <summary>
+        /// How far the player has moved from where they stood when calibrating, in shoulder widths
+        /// (x = towards their right, y = up). Independent of distance to the camera.
+        /// Returns false when the shoulders aren't usable.
+        /// </summary>
+        public static bool TryGetBodyShift(PoseFrame pose, float imageAspect, out Vector2 shift)
+        {
+            shift = Vector2.zero;
+            if (!pose.hasPose) return false;
+            var screenWidth = ScreenShoulderWidth(pose);
+            if (screenWidth < 0.02f) return false;
+
+            var delta = ShoulderCenter(pose) - PlayerCalibration.Current.screenCenter;
+            shift = new Vector2(delta.x / screenWidth, delta.y / imageAspect / screenWidth);
+            return true;
+        }
+
+        /// <summary>
         /// Full check used while calibrating: person found, at the right distance, centered, hands visible.
         /// Pass brightness &lt; 0 when unknown (e.g. during playback).
         /// </summary>

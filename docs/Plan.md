@@ -2,7 +2,8 @@
 
 ## Status
 - Phase 0: setup done (Unity 6, Android, MediaPipe plugin 0.16.3, FPS counter). Device measurements still to do.
-- Phase 1: items 1-5 written (pose source, smoothing, recorder/playback, robot avatar, calibration + pause); waiting for testing in Unity.
+- Phase 1: items 1-5 written (pose source, smoothing, recorder/playback, robot avatar, calibration + pause); tested on PC webcam. Depth fix for straight punches postponed.
+- Phase 2 (Boxing): first playable version written (punch/defense detection, AI opponent, match rules, HUD, feel); waiting for testing.
 
 ## Context
 A mobile game in the spirit of motion-sports party games: a set of sports played by moving your body in front of the phone camera, with an on-screen 3D avatar that mirrors you. The project started from an empty Unity project.

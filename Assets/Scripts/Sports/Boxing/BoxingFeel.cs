@@ -1,0 +1,156 @@
+using System.Collections;
+using SportsMayhem.Calibration;
+using SportsMayhem.Core;
+using SportsMayhem.Gestures;
+using UnityEngine;
+
+namespace SportsMayhem.Boxing
+{
+    /// <summary>
+    /// "Juice" for boxing: hit-stop, camera shake and sounds in reaction to match events.
+    /// No phone vibration: the phone stands on a tripod, and shaking it would disturb tracking.
+    /// </summary>
+    public sealed class BoxingFeel : MonoBehaviour
+    {
+        [SerializeField] private BoxingMatch match;
+        [SerializeField] private CalibrationController calibration;
+        [SerializeField] private BoxingCamera boxingCamera;
+
+        [Header("Hit-stop (seconds the action freezes on a hit)")]
+        [SerializeField] private float lightHitStop = 0.04f;
+        [SerializeField] private float heavyHitStop = 0.09f;
+
+        [Header("Shake")]
+        [SerializeField] private float landedShake = 0.03f;
+        [SerializeField] private float takenShake = 0.12f;
+
+        [Range(0f, 1f)] [SerializeField] private float volume = 0.8f;
+
+        /// <summary>0..1, fades out after the player takes a hit (the HUD draws a red flash with it).</summary>
+        public float DamageFlash { get; private set; }
+
+        private AudioSource _audio;
+        private AudioClip _punch, _heavyPunch, _block, _whoosh, _bell, _crowd;
+        private Coroutine _hitStop;
+        private BoxingOpponent.State _lastOpponentState;
+
+        private void Awake()
+        {
+            _audio = gameObject.AddComponent<AudioSource>();
+            _audio.playOnAwake = false;
+            _audio.spatialBlend = 0f;
+
+            _punch = ProceduralAudio.Punch(0.6f);
+            _heavyPunch = ProceduralAudio.Punch(1f);
+            _block = ProceduralAudio.Block();
+            _whoosh = ProceduralAudio.Whoosh();
+            _bell = ProceduralAudio.Bell();
+            _crowd = ProceduralAudio.Crowd();
+        }
+
+        private void OnEnable()
+        {
+            if (match == null) return;
+            match.PlayerPunchResolved += OnPlayerPunch;
+            match.OpponentAttackResolved += OnOpponentAttack;
+            match.Knockdown += OnKnockdown;
+            match.RoundStarted += OnBell;
+            match.RoundEnded += OnBell;
+        }
+
+        private void OnDisable()
+        {
+            if (match == null) return;
+            match.PlayerPunchResolved -= OnPlayerPunch;
+            match.OpponentAttackResolved -= OnOpponentAttack;
+            match.Knockdown -= OnKnockdown;
+            match.RoundStarted -= OnBell;
+            match.RoundEnded -= OnBell;
+        }
+
+        private void Update()
+        {
+            DamageFlash = Mathf.MoveTowards(DamageFlash, 0f, Time.unscaledDeltaTime * 2.5f);
+
+            // Whoosh when the opponent starts its strike.
+            var state = match != null && match.Opponent != null ? match.Opponent.CurrentState : BoxingOpponent.State.Inactive;
+            if (state == BoxingOpponent.State.Striking && _lastOpponentState != BoxingOpponent.State.Striking) Play(_whoosh, 0.7f);
+            _lastOpponentState = state;
+        }
+
+        private void OnPlayerPunch(Punch punch, HitResult result)
+        {
+            switch (result.outcome)
+            {
+                case HitOutcome.Blocked:
+                    Play(_block);
+                    break;
+                case HitOutcome.Hit:
+                case HitOutcome.Counter:
+                case HitOutcome.Interrupt:
+                    var heavy = result.outcome != HitOutcome.Hit || punch.power > 0.75f;
+                    Play(heavy ? _heavyPunch : _punch);
+                    HitStop(heavy ? heavyHitStop : lightHitStop);
+                    Shake(landedShake * (heavy ? 1.6f : 1f));
+                    break;
+            }
+        }
+
+        private void OnOpponentAttack(OpponentAttack attack, BoxingMatch.DefenseOutcome outcome, float damage)
+        {
+            switch (outcome)
+            {
+                case BoxingMatch.DefenseOutcome.Blocked:
+                    Play(_block);
+                    Shake(takenShake * 0.3f);
+                    break;
+                case BoxingMatch.DefenseOutcome.Hit:
+                    Play(_heavyPunch);
+                    Shake(takenShake);
+                    HitStop(heavyHitStop);
+                    DamageFlash = 1f;
+                    break;
+            }
+        }
+
+        private void OnKnockdown(bool opponentDown)
+        {
+            Play(_crowd);
+            Shake(opponentDown ? takenShake * 0.6f : takenShake * 1.5f);
+            if (!opponentDown) DamageFlash = 1f;
+        }
+
+        private void OnBell() => Play(_bell, 0.8f);
+
+        private void Play(AudioClip clip, float scale = 1f)
+        {
+            if (clip != null) _audio.PlayOneShot(clip, volume * scale);
+        }
+
+        private void Shake(float amount)
+        {
+            if (boxingCamera != null) boxingCamera.AddShake(amount);
+        }
+
+        private void HitStop(float seconds)
+        {
+            if (seconds <= 0f || (calibration != null && calibration.IsPaused)) return;
+            if (_hitStop != null) StopCoroutine(_hitStop);
+            _hitStop = StartCoroutine(HitStopRoutine(seconds));
+        }
+
+        private IEnumerator HitStopRoutine(float seconds)
+        {
+            Time.timeScale = 0.05f;
+            yield return new WaitForSecondsRealtime(seconds);
+            // Don't undo a tracking-lost pause that started meanwhile.
+            if (calibration == null || !calibration.IsPaused) Time.timeScale = 1f;
+            _hitStop = null;
+        }
+
+        private void OnDestroy()
+        {
+            if (_hitStop != null && (calibration == null || !calibration.IsPaused)) Time.timeScale = 1f;
+        }
+    }
+}

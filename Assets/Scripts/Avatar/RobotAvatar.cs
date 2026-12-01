@@ -35,6 +35,8 @@ namespace SportsMayhem.Avatar
         [SerializeField] private float forearmLength = 0.3f;
         [Tooltip("Show upper arms and forearms. Off = floating gloves only.")]
         [SerializeField] private bool showArms = true;
+        [Tooltip("Show torso and head. Turn off for a first-person view (only arms and gloves).")]
+        [SerializeField] private bool showBody = true;
 
         [Header("Body movement")]
         [Tooltip("How much the robot follows the player stepping sideways / ducking. 0 = stays in place.")]
@@ -65,9 +67,13 @@ namespace SportsMayhem.Avatar
         private float _estimatedPlayerArm = 0.54f;
         private float _leftLostTime, _rightLostTime;
 
+        /// <summary>Current side-step / duck offset of the robot (meters, local space). Used by cameras.</summary>
+        public Vector3 BodyOffset => _bodyOffset;
+
         private void Awake()
         {
             Build();
+            _torso.gameObject.SetActive(showBody);
             _leftHand = GuardPosition(-1f);
             _rightHand = GuardPosition(+1f);
         }
@@ -147,7 +153,7 @@ namespace SportsMayhem.Avatar
             var hasPose = pose != null && pose.hasPose;
 
             // Body: side steps / ducking (from the screen position) and lean / twist (from the shoulder line).
-            var targetOffset = hasPose ? BodyOffset(pose) : Vector3.zero;
+            var targetOffset = hasPose ? ComputeBodyOffset(pose) : Vector3.zero;
             _bodyOffset = Vector3.Lerp(_bodyOffset, targetOffset, blend * 0.5f);
             _rig.localPosition = _bodyOffset;
 
@@ -172,17 +178,11 @@ namespace SportsMayhem.Avatar
                 scale, blend, ref _rightHand, ref _rightElbow, ref _rightLostTime, _rightUpper, _rightFore, _rightGlove);
         }
 
-        private Vector3 BodyOffset(PoseFrame pose)
+        private Vector3 ComputeBodyOffset(PoseFrame pose)
         {
-            var calibration = PlayerCalibration.Current;
-            var screenWidth = BodyChecks.ScreenShoulderWidth(pose);
-            if (screenWidth < 0.02f) return _bodyOffset;
-
-            // Measure movement in "shoulder widths" so it's independent of distance to the camera.
-            var delta = BodyChecks.ShoulderCenter(pose) - calibration.screenCenter;
-            var aspect = tracker.ImageAspect;
-            var side = delta.x / screenWidth * shoulderWidth * bodyMotionScale;
-            var up = delta.y / aspect / screenWidth * shoulderWidth * bodyMotionScale;
+            if (!BodyChecks.TryGetBodyShift(pose, tracker.ImageAspect, out var shift)) return _bodyOffset;
+            var side = shift.x * shoulderWidth * bodyMotionScale;
+            var up = shift.y * shoulderWidth * bodyMotionScale;
 
             return new Vector3(Mathf.Clamp(side, -maxSideStep, maxSideStep), Mathf.Clamp(up, -maxDuck, 0.15f), 0f);
         }
