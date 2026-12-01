@@ -1,4 +1,5 @@
 using System.Collections;
+using SportsMayhem.Avatar;
 using SportsMayhem.Calibration;
 using SportsMayhem.Core;
 using SportsMayhem.Gestures;
@@ -15,6 +16,8 @@ namespace SportsMayhem.Boxing
         [SerializeField] private BoxingMatch match;
         [SerializeField] private CalibrationController calibration;
         [SerializeField] private BoxingCamera boxingCamera;
+        [Tooltip("Gloves light up while the game sees the player guarding.")]
+        [SerializeField] private PlayerAvatarDriver player;
 
         [Header("Hit-stop (seconds the action freezes on a hit)")]
         [SerializeField] private float lightHitStop = 0.04f;
@@ -76,6 +79,9 @@ namespace SportsMayhem.Boxing
             var state = match != null && match.Opponent != null ? match.Opponent.CurrentState : BoxingOpponent.State.Inactive;
             if (state == BoxingOpponent.State.Striking && _lastOpponentState != BoxingOpponent.State.Striking) Play(_whoosh, 0.7f);
             _lastOpponentState = state;
+
+            var defense = match != null ? match.Defense : null;
+            if (player != null && defense != null) player.SetGloveHighlight(defense.LeftGuard, defense.RightGuard);
         }
 
         private void OnPlayerPunch(Punch punch, HitResult result)
@@ -102,7 +108,13 @@ namespace SportsMayhem.Boxing
             {
                 case BoxingMatch.DefenseOutcome.Blocked:
                     Play(_block);
-                    Shake(takenShake * 0.3f);
+                    Shake(takenShake * 0.2f);
+                    break;
+                case BoxingMatch.DefenseOutcome.PartialBlock:
+                    Play(_block);
+                    Play(_punch, 0.6f);
+                    Shake(takenShake * 0.6f);
+                    DamageFlash = 0.5f;
                     break;
                 case BoxingMatch.DefenseOutcome.Hit:
                     Play(_heavyPunch);

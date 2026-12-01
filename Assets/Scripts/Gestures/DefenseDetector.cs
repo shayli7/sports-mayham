@@ -7,28 +7,80 @@ namespace SportsMayhem.Gestures
 {
     public enum Dodge { None, Left, Right, Duck }
 
+    public enum GuardStance { Open, LeftOnly, RightOnly, Full }
+
     /// <summary>
-    /// Guard (both hands up in front of the face) and dodges (stepping or leaning sideways, ducking),
-    /// measured against where the player stood when calibrating.
+    /// Defensive stance and dodges.
+    ///
+    /// A hand counts as "up" when any of its tracked points (wrist, index, pinky, thumb) is in the guard zone:
+    /// in front of the face, from just below the shoulder line to just above the head, measured on screen
+    /// in shoulder widths (so distance to the camera doesn't matter), and the hand isn't mid-punch.
+    /// Hands often vanish when they cover the face, so a hand's last state is remembered briefly.
+    /// A hand must stay up for a moment to count, and stays counted for a short grace window after.
     /// </summary>
     public sealed class DefenseDetector : MonoBehaviour
     {
         [SerializeField] private PoseTracker tracker;
 
-        [Header("Guard")]
-        [Tooltip("Meters above the shoulder line both wrists must be.")]
-        [SerializeField] private float guardMinHeight = 0.05f;
-        [Tooltip("Meters from the body's center line both wrists must be within.")]
-        [SerializeField] private float guardMaxSideways = 0.3f;
+        [Header("Guard zone (in shoulder widths, around the nose)")]
+        [Tooltip("How far left/right of the nose a hand may be.")]
+        [SerializeField] private float zoneHalfWidth = 0.75f;
+        [Tooltip("How far above the nose a hand may be.")]
+        [SerializeField] private float zoneAboveNose = 0.6f;
+        [Tooltip("How far below the shoulder line a hand may be.")]
+        [SerializeField] private float zoneBelowShoulders = 0.25f;
+
+        [Header("Guard timing")]
+        [Tooltip("m/s. A hand moving faster than this is punching, not guarding.")]
+        [SerializeField] private float maxGuardHandSpeed = 1.4f;
+        [Tooltip("Seconds a hand must stay up before it counts (a hand passing through doesn't).")]
+        [SerializeField] private float holdToCount = 0.1f;
+        [Tooltip("Seconds a hand's last state is remembered when it vanishes in front of the face.")]
+        [SerializeField] private float lostHandMemory = 0.3f;
+        [Range(0f, 1f)] [SerializeField] private float minPointVisibility = 0.2f;
 
         [Header("Dodge (in shoulder widths)")]
         [SerializeField] private float sideDodge = 0.6f;
         [SerializeField] private float duck = 0.45f;
 
-        public bool IsGuarding { get; private set; }
+        public GuardStance Stance { get; private set; }
+        public bool LeftGuard => _left.counted;
+        public bool RightGuard => _right.counted;
         public Dodge CurrentDodge { get; private set; }
 
+        /// <summary>Guard zone on the camera image (0..1, y up), for debug drawing.</summary>
+        public Rect GuardZone { get; private set; }
+        /// <summary>Representative hand points on the camera image (0..1, y up), for debug drawing.</summary>
+        public Vector2 LeftHandPoint => _left.point;
+        public Vector2 RightHandPoint => _right.point;
+
         public event Action<Dodge> DodgeStarted;
+
+        private readonly HandGuard _left = new HandGuard();
+        private readonly HandGuard _right = new HandGuard();
+
+        private static readonly PoseJoint[] LeftPoints = { PoseJoint.LeftWrist, PoseJoint.LeftIndex, PoseJoint.LeftPinky, PoseJoint.LeftThumb };
+        private static readonly PoseJoint[] RightPoints = { PoseJoint.RightWrist, PoseJoint.RightIndex, PoseJoint.RightPinky, PoseJoint.RightThumb };
+
+        private sealed class HandGuard
+        {
+            public bool up;            // in the zone right now (or remembered)
+            public bool counted;       // up long enough to count
+            public float upSince = -1f;
+            public float lastCountedTime = float.NegativeInfinity;
+            public float lastSeenTime = float.NegativeInfinity;
+            public Vector2 point;
+            public bool hasPrevious;
+            public Vector2 previousPoint;
+            public double previousTime;
+        }
+
+        /// <summary>True if this hand counted as guarding at any moment in the last <paramref name="seconds"/>.</summary>
+        public bool GuardedWithin(Hand hand, float seconds)
+        {
+            var state = hand == Hand.Left ? _left : _right;
+            return state.counted || Time.unscaledTime - state.lastCountedTime <= seconds;
+        }
 
         private void OnEnable()
         {
@@ -42,10 +94,104 @@ namespace SportsMayhem.Gestures
 
         private void HandlePose(PoseFrame pose)
         {
-            IsGuarding = pose.hasPose && IsHandUp(pose, PoseJoint.LeftWrist) && IsHandUp(pose, PoseJoint.RightWrist);
+            var now = Time.unscaledTime;
+            var aspect = tracker.ImageAspect;
+            var hasZone = TryGetZone(pose, aspect, out var zone, out var unitX, out var unitY);
+            if (hasZone) GuardZone = zone;
 
+            UpdateHand(_left, LeftPoints, pose, hasZone, zone, unitX, unitY, now);
+            UpdateHand(_right, RightPoints, pose, hasZone, zone, unitX, unitY, now);
+
+            Stance = _left.counted && _right.counted ? GuardStance.Full
+                : _left.counted ? GuardStance.LeftOnly
+                : _right.counted ? GuardStance.RightOnly
+                : GuardStance.Open;
+
+            UpdateDodge(pose, aspect);
+        }
+
+        /// <summary>Guard zone in screen units, plus the size of one shoulder width on each axis.</summary>
+        private bool TryGetZone(PoseFrame pose, float aspect, out Rect zone, out float unitX, out float unitY)
+        {
+            zone = default;
+            unitX = unitY = 0f;
+            if (!pose.hasPose) return false;
+
+            var shoulderWidth = BodyChecks.ScreenShoulderWidth(pose);
+            if (shoulderWidth < 0.02f) return false;
+            unitX = shoulderWidth;          // one shoulder width, in image-width units
+            unitY = shoulderWidth * aspect; // the same physical length, in image-height units
+
+            var shoulders = BodyChecks.ShoulderCenter(pose);
+            var nose = pose.IsVisible(PoseJoint.Nose, 0.3f) ? pose.ScreenPoint(PoseJoint.Nose) : shoulders + new Vector2(0f, 0.6f * unitY);
+
+            var top = nose.y + zoneAboveNose * unitY;
+            var bottom = shoulders.y - zoneBelowShoulders * unitY;
+            zone = Rect.MinMaxRect(nose.x - zoneHalfWidth * unitX, bottom, nose.x + zoneHalfWidth * unitX, top);
+            return true;
+        }
+
+        private void UpdateHand(HandGuard hand, PoseJoint[] points, PoseFrame pose, bool hasZone, Rect zone, float unitX, float unitY, float now)
+        {
+            // Average of the visible hand points; inside the zone if any point is.
+            var sum = Vector2.zero;
+            var count = 0;
+            var anyInside = false;
+            if (pose.hasPose)
+            {
+                foreach (var joint in points)
+                {
+                    if (!pose.IsVisible(joint, minPointVisibility)) continue;
+                    var p = pose.ScreenPoint(joint);
+                    sum += p;
+                    count++;
+                    if (hasZone && zone.Contains(p)) anyInside = true;
+                }
+            }
+
+            if (count > 0)
+            {
+                var point = sum / count;
+                var speed = 0f;
+                if (hand.hasPrevious && pose.time > hand.previousTime && unitX > 0f)
+                {
+                    // Screen movement converted to meters using the shoulder width as the ruler.
+                    var delta = point - hand.previousPoint;
+                    var shoulderWidths = new Vector2(delta.x / unitX, delta.y / unitY).magnitude;
+                    speed = shoulderWidths * Mathf.Max(pose.shoulderWidth, 0.2f) / (float)(pose.time - hand.previousTime);
+                }
+
+                hand.point = point;
+                hand.previousPoint = point;
+                hand.previousTime = pose.time;
+                hand.hasPrevious = true;
+                hand.lastSeenTime = now;
+                hand.up = anyInside && speed <= maxGuardHandSpeed;
+            }
+            else
+            {
+                // Hand not visible: keep the last state for a moment (hands covering the face often vanish).
+                hand.hasPrevious = false;
+                if (now - hand.lastSeenTime > lostHandMemory) hand.up = false;
+            }
+
+            if (hand.up)
+            {
+                if (hand.upSince < 0f) hand.upSince = now;
+                hand.counted = now - hand.upSince >= holdToCount;
+            }
+            else
+            {
+                hand.upSince = -1f;
+                hand.counted = false;
+            }
+            if (hand.counted) hand.lastCountedTime = now;
+        }
+
+        private void UpdateDodge(PoseFrame pose, float aspect)
+        {
             var dodge = Dodge.None;
-            if (BodyChecks.TryGetBodyShift(pose, tracker.ImageAspect, out var shift))
+            if (BodyChecks.TryGetBodyShift(pose, aspect, out var shift))
             {
                 if (shift.y < -duck) dodge = Dodge.Duck;
                 else if (shift.x < -sideDodge) dodge = Dodge.Left;
@@ -57,13 +203,6 @@ namespace SportsMayhem.Gestures
                 CurrentDodge = dodge;
                 if (dodge != Dodge.None) DodgeStarted?.Invoke(dodge);
             }
-        }
-
-        private bool IsHandUp(PoseFrame pose, PoseJoint wrist)
-        {
-            if (!pose.IsVisible(wrist, 0.3f)) return false;
-            var p = pose[wrist]; // relative to the shoulder midpoint
-            return p.y > guardMinHeight && Mathf.Abs(p.x) < guardMaxSideways;
         }
     }
 }

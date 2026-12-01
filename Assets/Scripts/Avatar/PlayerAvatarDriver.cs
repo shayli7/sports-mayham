@@ -59,6 +59,10 @@ namespace SportsMayhem.Avatar
         private Vector3 _bodyOffset;
         private float _estimatedPlayerArm = 0.54f;
         private float _leftLostTime, _rightLostTime;
+        private Renderer[] _leftGloveRenderers, _rightGloveRenderers;
+        private Color[] _leftGloveColors, _rightGloveColors;
+        private float _leftHighlight, _rightHighlight;
+        private static readonly Color HighlightColor = new Color(0.55f, 1f, 1f);
 
         private void Awake()
         {
@@ -84,6 +88,39 @@ namespace SportsMayhem.Avatar
 
             _leftHand = GuardPosition(-1f);
             _rightHand = GuardPosition(+1f);
+
+            _leftGloveRenderers = Character.leftGlove.GetComponentsInChildren<Renderer>();
+            _rightGloveRenderers = Character.rightGlove.GetComponentsInChildren<Renderer>();
+            _leftGloveColors = BaseColors(_leftGloveRenderers);
+            _rightGloveColors = BaseColors(_rightGloveRenderers);
+        }
+
+        /// <summary>Lights up the gloves (e.g. while the game sees the player guarding). Call every frame.</summary>
+        public void SetGloveHighlight(bool left, bool right)
+        {
+            if (Character == null || _leftGloveRenderers == null) return;
+            var step = Time.unscaledDeltaTime * 8f;
+            _leftHighlight = Mathf.MoveTowards(_leftHighlight, left ? 1f : 0f, step);
+            _rightHighlight = Mathf.MoveTowards(_rightHighlight, right ? 1f : 0f, step);
+            Tint(_leftGloveRenderers, _leftGloveColors, _leftHighlight);
+            Tint(_rightGloveRenderers, _rightGloveColors, _rightHighlight);
+        }
+
+        private static Color[] BaseColors(Renderer[] renderers)
+        {
+            var colors = new Color[renderers.Length];
+            for (var i = 0; i < renderers.Length; i++) colors[i] = renderers[i].material.color;
+            return colors;
+        }
+
+        private static void Tint(Renderer[] renderers, Color[] baseColors, float amount)
+        {
+            for (var i = 0; i < renderers.Length; i++)
+            {
+                var color = Color.Lerp(baseColors[i], HighlightColor, amount * 0.7f);
+                color.a = baseColors[i].a;
+                renderers[i].material.color = color;
+            }
         }
 
         /// <summary>Swaps every body material for a see-through copy of <see cref="ghostMaterial"/>, keeping colors and textures.</summary>

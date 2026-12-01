@@ -61,7 +61,8 @@ namespace SportsMayhem.Boxing
             switch (outcome)
             {
                 case BoxingMatch.DefenseOutcome.Dodged: Add("DODGED!", new Color(0.4f, 0.9f, 1f), 0.5f, 0.6f); break;
-                case BoxingMatch.DefenseOutcome.Blocked: Add($"BLOCKED  -{damage:F0}", new Color(0.4f, 0.9f, 1f), 0.5f, 0.6f); break;
+                case BoxingMatch.DefenseOutcome.Blocked: Add(damage >= 0.5f ? $"BLOCKED  -{damage:F0}" : "BLOCKED!", new Color(0.4f, 0.9f, 1f), 0.5f, 0.6f); break;
+                case BoxingMatch.DefenseOutcome.PartialBlock: Add($"PARTIAL BLOCK  -{damage:F0}", new Color(1f, 0.75f, 0.3f), 0.5f, 0.6f); break;
                 case BoxingMatch.DefenseOutcome.Hit: Add($"OUCH  -{damage:F0}", new Color(1f, 0.3f, 0.3f), 0.5f, 0.6f); break;
             }
         }
@@ -118,6 +119,7 @@ namespace SportsMayhem.Boxing
                     break;
                 case BoxingMatch.Phase.Fighting:
                     DrawWarning();
+                    DrawGuardIndicator(w, h);
                     break;
                 case BoxingMatch.Phase.Knockdown:
                     Center(match.PlayerIsDown ? "You're down!\nGet ready..." : "Knockdown!", _big, h * 0.3f,
@@ -178,10 +180,26 @@ namespace SportsMayhem.Boxing
             if (showDefenseHints)
             {
                 var defense = match.Defense;
-                var ready = defense != null && (defense.IsGuarding || defense.CurrentDodge != Dodge.None);
+                var ready = defense != null && (defense.Stance != GuardStance.Open || defense.CurrentDodge != Dodge.None);
                 Center(ready ? "Good!" : "BLOCK (hands up) or DODGE (step aside / duck)!", _medium,
                     UnityEngine.Screen.height * 0.72f, ready ? new Color(0.4f, 1f, 0.5f) : new Color(1f, 0.85f, 0.2f));
             }
+        }
+
+        /// <summary>Two boxes at the bottom: lit when the game sees that hand guarding.</summary>
+        private void DrawGuardIndicator(float w, float h)
+        {
+            var defense = match.Defense;
+            if (defense == null) return;
+            var size = Mathf.Max(18f, h * 0.045f);
+            var y = h - size - 16f;
+            var x = w * 0.5f;
+            var on = new Color(0.45f, 1f, 1f, 0.95f);
+            var off = new Color(1f, 1f, 1f, 0.2f);
+            DrawRect(new Rect(x - size * 1.15f, y, size, size), defense.LeftGuard ? on : off);
+            DrawRect(new Rect(x + size * 0.15f, y, size, size), defense.RightGuard ? on : off);
+            Label(new Rect(x - size * 4f, y - size * 0.9f, size * 8f, size * 0.9f), "GUARD", _small,
+                defense.Stance == GuardStance.Open ? new Color(1f, 1f, 1f, 0.5f) : on);
         }
 
         private void DrawHowTo(float w, float h)
@@ -217,7 +235,7 @@ namespace SportsMayhem.Boxing
             var s = match.Stats;
             Center($"Punches thrown: {s.punchesThrown}    Landed: {s.punchesLanded}    Accuracy: {s.Accuracy:P0}\n" +
                    $"Counters: {s.counters}    Blocked by robot: {s.punchesBlockedByOpponent}\n" +
-                   $"Your blocks: {s.blocks}    Dodges: {s.dodges}    Times hit: {s.timesHit}\n" +
+                   $"Your blocks: {s.blocks} clean, {s.partialBlocks} partial    Dodges: {s.dodges}    Times hit: {s.timesHit}\n" +
                    $"Knockdowns: {s.knockdownsScored} scored, {s.knockdownsTaken} taken",
                 _small, h * 0.36f, Color.white);
 

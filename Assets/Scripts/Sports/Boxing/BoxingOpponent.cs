@@ -79,6 +79,9 @@ namespace SportsMayhem.Boxing
         private Renderer[] _leftGloveRenderers, _rightGloveRenderers;
         private Color[] _leftGloveColors, _rightGloveColors;
         private Vector3 _headKick;      // hit reaction offset, springs back to zero
+        private Vector3 _recoil;        // blocked glove bouncing back
+        private bool _recoilLeft;
+        private Vector3 _leftBase, _rightBase; // glove positions before the recoil offset
         private float _bob;
         private float _downAmount;      // 0 standing .. 1 on the floor
 
@@ -256,6 +259,53 @@ namespace SportsMayhem.Boxing
 
         private float ThinkTime() => Random.Range(_tuning.thinkTime.x, _tuning.thinkTime.y);
 
+        /// <summary>True while an attack is being wound up or thrown.</summary>
+        public bool IsAttacking => CurrentState == State.WindUp || CurrentState == State.Striking;
+
+        /// <summary>0..1 progress of the strike itself.</summary>
+        public float StrikeProgress => CurrentState == State.Striking ? Mathf.Clamp01(_stateTime / Mathf.Max(_stateDuration, 0.01f)) : 0f;
+
+        /// <summary>
+        /// Fills <paramref name="worldPoints"/> with points along the current attack's path (world space),
+        /// from the wind-up position to where it lands. Returns how many were written (0 when not attacking).
+        /// The animation follows exactly this path, so it can be used to check what's in the way.
+        /// </summary>
+        public int GetAttackPath(Vector3[] worldPoints)
+        {
+            if (!IsAttacking || _root == null || worldPoints.Length < 2) return 0;
+            for (var i = 0; i < worldPoints.Length; i++)
+            {
+                worldPoints[i] = _root.TransformPoint(StrikePointLocal(i / (worldPoints.Length - 1f)));
+            }
+            return worldPoints.Length;
+        }
+
+        /// <summary>The player blocked the punch: the glove bounces back.</summary>
+        public void Deflect()
+        {
+            _recoilLeft = PendingAttack == OpponentAttack.LeftHook || PendingAttack == OpponentAttack.Straight;
+            _recoil = new Vector3(0f, 0.08f, -0.35f);
+            _headKick += new Vector3(0f, 0f, -0.04f);
+        }
+
+        /// <summary>Attack path in local space: t = 0 wind-up position, t = 1 just in front of the player's face.</summary>
+        private Vector3 StrikePointLocal(float t)
+        {
+            var attackingLeft = PendingAttack == OpponentAttack.LeftHook || PendingAttack == OpponentAttack.Straight;
+            var from = PendingAttack == OpponentAttack.Straight
+                ? new Vector3(attackingLeft ? -0.15f : 0.15f, 0.15f, -0.15f)
+                : new Vector3(attackingLeft ? -0.45f : 0.45f, 0.15f, -0.05f);
+            var to = new Vector3(attackingLeft ? -0.05f : 0.05f, 0.24f, 0.75f);
+
+            var point = Vector3.Lerp(from, to, t * t);
+            if (PendingAttack != OpponentAttack.Straight)
+            {
+                point.x = Mathf.Lerp(from.x, to.x, t); // hooks swing in from the side
+                point.z = Mathf.Lerp(from.z, to.z, Mathf.Sin(t * Mathf.PI * 0.5f));
+            }
+            return point;
+        }
+
         private void Enter(State state, float duration)
         {
             CurrentState = state;
@@ -285,8 +335,8 @@ namespace SportsMayhem.Boxing
             _headBase = _head.localPosition;
             _leftGlove = _rig.leftGlove;
             _rightGlove = _rig.rightGlove;
-            _leftGlove.localPosition = GuardLeft;
-            _rightGlove.localPosition = GuardRight;
+            _leftGlove.localPosition = _leftBase = GuardLeft;
+            _rightGlove.localPosition = _rightBase = GuardRight;
 
             _leftGloveRenderers = _leftGlove.GetComponentsInChildren<Renderer>();
             _rightGloveRenderers = _rightGlove.GetComponentsInChildren<Renderer>();
@@ -328,9 +378,7 @@ namespace SportsMayhem.Boxing
                     // Pull the attacking glove back and out; it glows brighter as the strike gets closer.
                     var t = WindUpProgress;
                     glow = t;
-                    var pulled = PendingAttack == OpponentAttack.Straight
-                        ? new Vector3(attackingLeft ? -0.15f : 0.15f, 0.15f, -0.15f)
-                        : new Vector3(attackingLeft ? -0.45f : 0.45f, 0.15f, -0.05f);
+                    var pulled = StrikePointLocal(0f);
                     left = attackingLeft ? Vector3.Lerp(GuardLeft, pulled, t) : GuardLeft;
                     right = attackingLeft ? GuardRight : Vector3.Lerp(GuardRight, pulled, t);
                     break;
@@ -341,16 +389,7 @@ namespace SportsMayhem.Boxing
                     // Glove flies at the player's face (local z ~ distance to the player).
                     var t = Mathf.Clamp01(_stateTime / Mathf.Max(_stateDuration, 0.01f));
                     glow = 1f;
-                    var from = PendingAttack == OpponentAttack.Straight
-                        ? new Vector3(attackingLeft ? -0.15f : 0.15f, 0.15f, -0.15f)
-                        : new Vector3(attackingLeft ? -0.45f : 0.45f, 0.15f, -0.05f);
-                    var to = new Vector3(attackingLeft ? -0.05f : 0.05f, 0.24f, 0.75f); // ends just in front of the player's face
-                    var hit = Vector3.Lerp(from, to, t * t);
-                    if (PendingAttack != OpponentAttack.Straight)
-                    {
-                        hit.x = Mathf.Lerp(from.x, to.x, t); // hooks swing in from the side
-                        hit.z = Mathf.Lerp(from.z, to.z, Mathf.Sin(t * Mathf.PI * 0.5f));
-                    }
+                    var hit = StrikePointLocal(t);
                     left = attackingLeft ? hit : GuardLeft;
                     right = attackingLeft ? GuardRight : hit;
                     break;
@@ -370,8 +409,13 @@ namespace SportsMayhem.Boxing
 
             var speed = CurrentState == State.Striking ? 60f : 14f;
             var k = 1f - Mathf.Exp(-speed * dt);
-            _leftGlove.localPosition = Vector3.Lerp(_leftGlove.localPosition, left, k);
-            _rightGlove.localPosition = Vector3.Lerp(_rightGlove.localPosition, right, k);
+            _leftBase = Vector3.Lerp(_leftBase, left, k);
+            _rightBase = Vector3.Lerp(_rightBase, right, k);
+
+            // A blocked punch bounces back off the player's glove (a fading offset on top of the pose).
+            _recoil = Vector3.Lerp(_recoil, Vector3.zero, 1f - Mathf.Exp(-8f * dt));
+            _leftGlove.localPosition = _leftBase + (_recoilLeft ? _recoil : Vector3.zero);
+            _rightGlove.localPosition = _rightBase + (_recoilLeft ? Vector3.zero : _recoil);
 
             Tint(_leftGloveRenderers, _leftGloveColors, attackingLeft ? glow : 0f);
             Tint(_rightGloveRenderers, _rightGloveColors, attackingLeft ? 0f : glow);
