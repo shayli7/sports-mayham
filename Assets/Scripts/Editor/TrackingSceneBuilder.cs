@@ -74,12 +74,13 @@ namespace SportsMayhem.EditorTools
             var scene = EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single);
             var (tracker, calibration, modelsFound) = CreateTrackingRig();
 
-            // Player: first person. Only the robot's arms and gloves are shown, in front of the camera.
+            // Player: seen from behind (third person, like Wii Sports Boxing), drawn see-through so the
+            // opponent stays visible. Gloves stay solid.
             var player = new GameObject("Player Robot");
             player.transform.position = new Vector3(0f, 1.4f, 0f);
             var avatar = player.AddComponent<RobotAvatar>();
-            SetReferences(avatar, ("tracker", tracker));
-            SetBool(avatar, "showBody", false);
+            SetReferences(avatar, ("tracker", tracker), ("ghostMaterial", GetOrCreateGhostMaterial()));
+            SetFloat(avatar, "bodyOpacity", 0.35f);
             // Longer arms than the default robot so punches visibly reach the opponent.
             SetFloat(avatar, "upperArmLength", 0.36f);
             SetFloat(avatar, "forearmLength", 0.36f);
@@ -88,18 +89,20 @@ namespace SportsMayhem.EditorTools
             BoxingCamera boxingCamera = null;
             if (camera != null)
             {
-                camera.transform.SetPositionAndRotation(new Vector3(0f, 1.62f, -0.2f), Quaternion.Euler(4f, 0f, 0f));
-                camera.fieldOfView = 70f;
-                camera.nearClipPlane = 0.05f;
+                // Behind and above the player's robot, looking past it at the opponent.
+                camera.transform.SetPositionAndRotation(new Vector3(0f, 2.1f, -1.5f), Quaternion.Euler(12f, 0f, 0f));
+                camera.fieldOfView = 60f;
+                camera.nearClipPlane = 0.1f;
                 camera.clearFlags = CameraClearFlags.SolidColor;
                 camera.backgroundColor = new Color(0.05f, 0.05f, 0.08f);
                 boxingCamera = camera.gameObject.AddComponent<BoxingCamera>();
                 SetReferences(boxingCamera, ("avatar", avatar));
+                SetFloat(boxingCamera, "followBody", 0.6f);
             }
 
             // Opponent faces the player.
             var opponentObject = new GameObject("Opponent");
-            opponentObject.transform.SetPositionAndRotation(new Vector3(0f, 1.4f, 0.95f), Quaternion.Euler(0f, 180f, 0f));
+            opponentObject.transform.SetPositionAndRotation(new Vector3(0f, 1.4f, 1.0f), Quaternion.Euler(0f, 180f, 0f));
             var opponent = opponentObject.AddComponent<BoxingOpponent>();
 
             new GameObject("Ring").AddComponent<BoxingRing>();
@@ -200,6 +203,42 @@ namespace SportsMayhem.EditorTools
                 property.objectReferenceValue = value;
             }
             serialized.ApplyModifiedPropertiesWithoutUndo();
+        }
+
+        /// <summary>
+        /// Transparent URP Lit material for see-through avatars. Saved as an asset so Android builds
+        /// include the transparent shader variant.
+        /// </summary>
+        private static Material GetOrCreateGhostMaterial()
+        {
+            const string path = "Assets/Materials/AvatarGhost.mat";
+            var existing = AssetDatabase.LoadAssetAtPath<Material>(path);
+            if (existing != null) return existing;
+
+            var shader = Shader.Find("Universal Render Pipeline/Lit");
+            if (shader == null)
+            {
+                Debug.LogWarning("[Sports Mayhem] URP Lit shader not found; the player robot will be solid.");
+                return null;
+            }
+
+            var material = new Material(shader) { name = "AvatarGhost" };
+            material.SetFloat("_Surface", 1f); // Transparent
+            material.SetFloat("_Blend", 0f);   // Alpha
+            material.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            material.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+            material.SetFloat("_SrcBlendAlpha", (float)UnityEngine.Rendering.BlendMode.One);
+            material.SetFloat("_DstBlendAlpha", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+            material.SetFloat("_ZWrite", 0f);
+            material.SetOverrideTag("RenderType", "Transparent");
+            material.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            material.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
+            material.color = new Color(1f, 1f, 1f, 0.35f);
+
+            Directory.CreateDirectory("Assets/Materials");
+            AssetDatabase.CreateAsset(material, path);
+            AssetDatabase.SaveAssets();
+            return material;
         }
 
         private static void SetBool(Object target, string field, bool value)

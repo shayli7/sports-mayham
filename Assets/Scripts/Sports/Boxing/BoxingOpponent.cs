@@ -1,4 +1,5 @@
 using System;
+using SportsMayhem.Avatar;
 using SportsMayhem.Gestures;
 using UnityEngine;
 using Random = UnityEngine.Random;
@@ -51,6 +52,8 @@ namespace SportsMayhem.Boxing
         [SerializeField] private Tuning hard = new Tuning { windUp = 0.6f, thinkTime = new Vector2(0.8f, 1.6f), attackChance = 0.7f, recoverTime = 0.6f, damage = 13f };
 
         [Header("Look")]
+        [Tooltip("Optional 3D models (head, torso, gloves) replacing the placeholder shapes.")]
+        [SerializeField] private CharacterSkin skin;
         [SerializeField] private Color bodyColor = new Color(0.25f, 0.22f, 0.3f);
         [SerializeField] private Color accentColor = new Color(0.65f, 0.2f, 0.9f);
         [SerializeField] private Color gloveColor = new Color(0.9f, 0.9f, 0.2f);
@@ -60,7 +63,7 @@ namespace SportsMayhem.Boxing
         public OpponentAttack PendingAttack { get; private set; }
         /// <summary>0..1 progress of the current wind-up (for the warning UI).</summary>
         public float WindUpProgress => CurrentState == State.WindUp ? Mathf.Clamp01(_stateTime / _tuning.windUp) : 0f;
-        public Vector3 HeadPosition => _head != null ? _head.position : transform.position;
+        public Vector3 HeadPosition => _head != null ? _head.TransformPoint(new Vector3(0f, 0.15f, 0f)) : transform.position;
 
         /// <summary>Raised when an attack reaches the player. The match decides if it was dodged or blocked.</summary>
         public event Action<OpponentAttack, float> AttackLanded;
@@ -73,10 +76,13 @@ namespace SportsMayhem.Boxing
         private float _extraGuardChance;
 
         private Transform _body, _head, _leftGlove, _rightGlove;
-        private Renderer _leftGloveRenderer, _rightGloveRenderer;
+        private Renderer[] _leftGloveRenderers, _rightGloveRenderers;
+        private Color[] _leftGloveColors, _rightGloveColors;
         private Vector3 _headKick;      // hit reaction offset, springs back to zero
         private float _bob;
         private float _downAmount;      // 0 standing .. 1 on the floor
+
+        private static readonly Vector3 HeadBase = new Vector3(0f, 0.12f, 0f);
 
         // Glove poses in local space (+z towards the player).
         private static readonly Vector3 GuardLeft = new Vector3(-0.12f, 0.22f, 0.22f);
@@ -265,23 +271,69 @@ namespace SportsMayhem.Boxing
             _body = new GameObject("Body").transform;
             _body.SetParent(transform, false);
 
-            Part(PrimitiveType.Cube, "Chest", _body, new Vector3(0f, -0.25f, 0f), new Vector3(0.5f, 0.5f, 0.32f), bodyColor);
-            Part(PrimitiveType.Cube, "Chest Plate", _body, new Vector3(0f, -0.2f, 0.165f), new Vector3(0.3f, 0.2f, 0.02f), accentColor);
-            Part(PrimitiveType.Cylinder, "Waist", _body, new Vector3(0f, -0.58f, 0f), new Vector3(0.3f, 0.08f, 0.3f), accentColor);
-            Part(PrimitiveType.Sphere, "Left Shoulder", _body, new Vector3(-0.27f, 0f, 0f), Vector3.one * 0.16f, accentColor);
-            Part(PrimitiveType.Sphere, "Right Shoulder", _body, new Vector3(0.27f, 0f, 0f), Vector3.one * 0.16f, accentColor);
+            var scale = skin != null ? skin.partScale : 1f;
+            if (skin != null && skin.torso != null)
+            {
+                CharacterSkin.Spawn(skin.torso, _body, "Torso Model", scale);
+            }
+            else
+            {
+                Part(PrimitiveType.Cube, "Chest", _body, new Vector3(0f, -0.25f, 0f), new Vector3(0.5f, 0.5f, 0.32f), bodyColor);
+                Part(PrimitiveType.Cube, "Chest Plate", _body, new Vector3(0f, -0.2f, 0.165f), new Vector3(0.3f, 0.2f, 0.02f), accentColor);
+                Part(PrimitiveType.Cylinder, "Waist", _body, new Vector3(0f, -0.58f, 0f), new Vector3(0.3f, 0.08f, 0.3f), accentColor);
+                Part(PrimitiveType.Sphere, "Left Shoulder", _body, new Vector3(-0.27f, 0f, 0f), Vector3.one * 0.16f, accentColor);
+                Part(PrimitiveType.Sphere, "Right Shoulder", _body, new Vector3(0.27f, 0f, 0f), Vector3.one * 0.16f, accentColor);
+            }
 
+            // Head pivot at the base of the neck (same convention as the player's robot and Character Skins).
             _head = new GameObject("Head").transform;
             _head.SetParent(_body, false);
-            _head.localPosition = new Vector3(0f, 0.27f, 0f);
-            Part(PrimitiveType.Sphere, "Skull", _head, Vector3.zero, new Vector3(0.3f, 0.3f, 0.3f), bodyColor);
-            Part(PrimitiveType.Cube, "Eye Bar", _head, new Vector3(0f, 0.02f, 0.13f), new Vector3(0.22f, 0.06f, 0.05f), windUpColor);
-            Part(PrimitiveType.Cube, "Crest", _head, new Vector3(0f, 0.17f, 0f), new Vector3(0.04f, 0.1f, 0.25f), accentColor);
+            _head.localPosition = HeadBase;
+            if (skin != null && skin.head != null)
+            {
+                CharacterSkin.Spawn(skin.head, _head, "Head Model", scale);
+            }
+            else
+            {
+                Part(PrimitiveType.Sphere, "Skull", _head, new Vector3(0f, 0.15f, 0f), new Vector3(0.3f, 0.3f, 0.3f), bodyColor);
+                Part(PrimitiveType.Cube, "Eye Bar", _head, new Vector3(0f, 0.17f, 0.13f), new Vector3(0.22f, 0.06f, 0.05f), windUpColor);
+                Part(PrimitiveType.Cube, "Crest", _head, new Vector3(0f, 0.32f, 0f), new Vector3(0.04f, 0.1f, 0.25f), accentColor);
+            }
 
-            _leftGlove = Part(PrimitiveType.Sphere, "Left Glove", _body, GuardLeft, new Vector3(0.17f, 0.15f, 0.2f), gloveColor);
-            _rightGlove = Part(PrimitiveType.Sphere, "Right Glove", _body, GuardRight, new Vector3(0.17f, 0.15f, 0.2f), gloveColor);
-            _leftGloveRenderer = _leftGlove.GetComponent<Renderer>();
-            _rightGloveRenderer = _rightGlove.GetComponent<Renderer>();
+            _leftGlove = Glove("Left Glove", GuardLeft, skin != null ? skin.leftGlove : null, false, scale);
+            var rightModel = skin != null ? (skin.rightGlove != null ? skin.rightGlove : skin.leftGlove) : null;
+            _rightGlove = Glove("Right Glove", GuardRight, rightModel, skin != null && skin.rightGlove == null && skin.leftGlove != null, scale);
+
+            _leftGloveRenderers = _leftGlove.GetComponentsInChildren<Renderer>();
+            _rightGloveRenderers = _rightGlove.GetComponentsInChildren<Renderer>();
+            _leftGloveColors = BaseColors(_leftGloveRenderers);
+            _rightGloveColors = BaseColors(_rightGloveRenderers);
+        }
+
+        private Transform Glove(string gloveName, Vector3 position, GameObject model, bool mirror, float scale)
+        {
+            var glove = new GameObject(gloveName).transform;
+            glove.SetParent(_body, false);
+            glove.localPosition = position;
+            if (model != null) CharacterSkin.Spawn(model, glove, gloveName + " Model", scale, mirror);
+            else Part(PrimitiveType.Sphere, "Fist", glove, Vector3.zero, new Vector3(0.17f, 0.15f, 0.2f), gloveColor);
+            return glove;
+        }
+
+        private static Color[] BaseColors(Renderer[] renderers)
+        {
+            var colors = new Color[renderers.Length];
+            for (var i = 0; i < renderers.Length; i++) colors[i] = renderers[i].material.color;
+            return colors;
+        }
+
+        /// <summary>Blends a glove's colors towards the wind-up warning color.</summary>
+        private void Tint(Renderer[] renderers, Color[] baseColors, float glow)
+        {
+            for (var i = 0; i < renderers.Length; i++)
+            {
+                renderers[i].material.color = Color.Lerp(baseColors[i], windUpColor, glow);
+            }
         }
 
         private static Transform Part(PrimitiveType type, string partName, Transform parent, Vector3 position, Vector3 scale, Color color)
@@ -360,14 +412,12 @@ namespace SportsMayhem.Boxing
             _leftGlove.localPosition = Vector3.Lerp(_leftGlove.localPosition, left, k);
             _rightGlove.localPosition = Vector3.Lerp(_rightGlove.localPosition, right, k);
 
-            var attackingGlove = attackingLeft ? _leftGloveRenderer : _rightGloveRenderer;
-            var otherGlove = attackingLeft ? _rightGloveRenderer : _leftGloveRenderer;
-            attackingGlove.material.color = Color.Lerp(gloveColor, windUpColor, glow);
-            otherGlove.material.color = gloveColor;
+            Tint(_leftGloveRenderers, _leftGloveColors, attackingLeft ? glow : 0f);
+            Tint(_rightGloveRenderers, _rightGloveColors, attackingLeft ? 0f : glow);
 
             // Hit reaction springs back; idle bob; stagger wobble; knockdown fall.
             _headKick = Vector3.Lerp(_headKick, Vector3.zero, 1f - Mathf.Exp(-8f * dt));
-            _head.localPosition = new Vector3(0f, 0.27f, 0f) + _headKick;
+            _head.localPosition = HeadBase + _headKick;
 
             var down = CurrentState == State.KnockedDown ? 1f : 0f;
             _downAmount = Mathf.MoveTowards(_downAmount, down, dt * (down > _downAmount ? 2f : 1f));

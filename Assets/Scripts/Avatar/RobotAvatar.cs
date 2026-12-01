@@ -28,6 +28,16 @@ namespace SportsMayhem.Avatar
 
         [SerializeField] private PoseTracker tracker;
         [SerializeField] private Look look = new Look();
+        [Tooltip("Optional 3D models replacing the placeholder shapes (Create > Sports Mayhem > Character Skin).")]
+        [SerializeField] private CharacterSkin skin;
+
+        [Header("See-through (third-person view)")]
+        [Tooltip("A transparent URP material (the scene builder creates Assets/Materials/AvatarGhost). Needed for opacity below 1.")]
+        [SerializeField] private Material ghostMaterial;
+        [Tooltip("1 = solid. Lower values let you see through the body, like Wii Sports Boxing.")]
+        [Range(0.05f, 1f)] [SerializeField] private float bodyOpacity = 1f;
+        [Tooltip("Keep the gloves solid even when the body is see-through.")]
+        [SerializeField] private bool solidGloves = true;
 
         [Header("Proportions (meters)")]
         [SerializeField] private float shoulderWidth = 0.5f;
@@ -58,7 +68,6 @@ namespace SportsMayhem.Avatar
         private Transform _head;
         private Transform _leftGlove, _rightGlove;
         private Transform _leftUpper, _leftFore, _rightUpper, _rightFore;
-        private Transform _leftShoulderBall, _rightShoulderBall;
 
         private Vector3 _leftHand, _rightHand, _leftElbow, _rightElbow;
         private Quaternion _torsoRotation = Quaternion.identity;
@@ -73,6 +82,7 @@ namespace SportsMayhem.Avatar
         private void Awake()
         {
             Build();
+            ApplyOpacity();
             _torso.gameObject.SetActive(showBody);
             _leftHand = GuardPosition(-1f);
             _rightHand = GuardPosition(+1f);
@@ -88,42 +98,116 @@ namespace SportsMayhem.Avatar
             _torso = new GameObject("Torso").transform;
             _torso.SetParent(_rig, false);
 
-            // Chunky body hanging below the shoulders, with a hover ring instead of legs.
-            Part(PrimitiveType.Cube, "Chest", _torso, new Vector3(0f, -0.25f, 0f), new Vector3(shoulderWidth * 0.95f, 0.5f, 0.32f), look.body);
-            Part(PrimitiveType.Cube, "Belly Plate", _torso, new Vector3(0f, -0.3f, 0.165f), new Vector3(shoulderWidth * 0.5f, 0.25f, 0.02f), look.accent);
-            Part(PrimitiveType.Cylinder, "Waist", _torso, new Vector3(0f, -0.58f, 0f), new Vector3(0.3f, 0.08f, 0.3f), look.accent);
-            Part(PrimitiveType.Cylinder, "Hover Ring", _torso, new Vector3(0f, -0.72f, 0f), new Vector3(0.42f, 0.02f, 0.42f), look.visor);
+            var scale = skin != null ? skin.partScale : 1f;
 
-            _leftShoulderBall = Part(PrimitiveType.Sphere, "Left Shoulder", _torso, new Vector3(-shoulderWidth * 0.5f, 0f, 0f), Vector3.one * 0.15f, look.accent);
-            _rightShoulderBall = Part(PrimitiveType.Sphere, "Right Shoulder", _torso, new Vector3(shoulderWidth * 0.5f, 0f, 0f), Vector3.one * 0.15f, look.accent);
+            if (skin != null && skin.torso != null)
+            {
+                CharacterSkin.Spawn(skin.torso, _torso, "Torso Model", scale);
+            }
+            else
+            {
+                // Chunky body hanging below the shoulders, with a hover ring instead of legs.
+                Part(PrimitiveType.Cube, "Chest", _torso, new Vector3(0f, -0.25f, 0f), new Vector3(shoulderWidth * 0.95f, 0.5f, 0.32f), look.body);
+                Part(PrimitiveType.Cube, "Belly Plate", _torso, new Vector3(0f, -0.3f, 0.165f), new Vector3(shoulderWidth * 0.5f, 0.25f, 0.02f), look.accent);
+                Part(PrimitiveType.Cylinder, "Waist", _torso, new Vector3(0f, -0.58f, 0f), new Vector3(0.3f, 0.08f, 0.3f), look.accent);
+                Part(PrimitiveType.Cylinder, "Hover Ring", _torso, new Vector3(0f, -0.72f, 0f), new Vector3(0.42f, 0.02f, 0.42f), look.visor);
+                Part(PrimitiveType.Sphere, "Left Shoulder", _torso, new Vector3(-shoulderWidth * 0.5f, 0f, 0f), Vector3.one * 0.15f, look.accent);
+                Part(PrimitiveType.Sphere, "Right Shoulder", _torso, new Vector3(shoulderWidth * 0.5f, 0f, 0f), Vector3.one * 0.15f, look.accent);
+                Part(PrimitiveType.Cylinder, "Neck", _torso, new Vector3(0f, 0.06f, 0f), new Vector3(0.1f, 0.05f, 0.1f), look.accent);
+            }
 
-            // Head on a short neck; visor and antenna make the facing direction readable.
-            Part(PrimitiveType.Cylinder, "Neck", _torso, new Vector3(0f, 0.06f, 0f), new Vector3(0.1f, 0.05f, 0.1f), look.accent);
+            // Head pivot sits at the base of the neck.
             _head = new GameObject("Head").transform;
             _head.SetParent(_torso, false);
             _head.localPosition = new Vector3(0f, 0.12f, 0f);
-            Part(PrimitiveType.Cube, "Skull", _head, new Vector3(0f, 0.16f, 0f), new Vector3(0.3f, 0.28f, 0.28f), look.body);
-            Part(PrimitiveType.Cube, "Visor", _head, new Vector3(0f, 0.18f, 0.14f), new Vector3(0.24f, 0.08f, 0.02f), look.visor);
-            Part(PrimitiveType.Cylinder, "Antenna", _head, new Vector3(0f, 0.36f, -0.05f), new Vector3(0.02f, 0.07f, 0.02f), look.accent);
-            Part(PrimitiveType.Sphere, "Antenna Tip", _head, new Vector3(0f, 0.44f, -0.05f), Vector3.one * 0.05f, look.visor);
+            if (skin != null && skin.head != null)
+            {
+                CharacterSkin.Spawn(skin.head, _head, "Head Model", scale);
+            }
+            else
+            {
+                // Visor and antenna make the facing direction readable.
+                Part(PrimitiveType.Cube, "Skull", _head, new Vector3(0f, 0.16f, 0f), new Vector3(0.3f, 0.28f, 0.28f), look.body);
+                Part(PrimitiveType.Cube, "Visor", _head, new Vector3(0f, 0.18f, 0.14f), new Vector3(0.24f, 0.08f, 0.02f), look.visor);
+                Part(PrimitiveType.Cylinder, "Antenna", _head, new Vector3(0f, 0.36f, -0.05f), new Vector3(0.02f, 0.07f, 0.02f), look.accent);
+                Part(PrimitiveType.Sphere, "Antenna Tip", _head, new Vector3(0f, 0.44f, -0.05f), Vector3.one * 0.05f, look.visor);
+            }
 
             // Arms live directly under the rig (not the torso) because IK places them in rig space.
-            _leftUpper = Part(PrimitiveType.Capsule, "Left Upper Arm", _rig, Vector3.zero, Vector3.one * 0.08f, look.body);
-            _leftFore = Part(PrimitiveType.Capsule, "Left Forearm", _rig, Vector3.zero, Vector3.one * 0.07f, look.body);
-            _rightUpper = Part(PrimitiveType.Capsule, "Right Upper Arm", _rig, Vector3.zero, Vector3.one * 0.08f, look.body);
-            _rightFore = Part(PrimitiveType.Capsule, "Right Forearm", _rig, Vector3.zero, Vector3.one * 0.07f, look.body);
+            _leftUpper = Limb("Left Upper Arm", skin != null ? skin.upperArm : null, 0.08f, scale, false);
+            _leftFore = Limb("Left Forearm", skin != null ? skin.forearm : null, 0.07f, scale, false);
+            _rightUpper = Limb("Right Upper Arm", skin != null ? skin.upperArm : null, 0.08f, scale, true);
+            _rightFore = Limb("Right Forearm", skin != null ? skin.forearm : null, 0.07f, scale, true);
 
-            _leftGlove = Glove("Left Glove", look.leftGlove);
-            _rightGlove = Glove("Right Glove", look.rightGlove);
+            _leftGlove = Glove("Left Glove", look.leftGlove, skin != null ? skin.leftGlove : null, false, scale);
+            var rightModel = skin != null ? (skin.rightGlove != null ? skin.rightGlove : skin.leftGlove) : null;
+            var mirrorRight = skin != null && skin.rightGlove == null && skin.leftGlove != null;
+            _rightGlove = Glove("Right Glove", look.rightGlove, rightModel, mirrorRight, scale);
         }
 
-        private Transform Glove(string gloveName, Color color)
+        /// <summary>
+        /// A limb is an empty "container" placed at its start joint, pointing along the limb and scaled
+        /// to its length on Y; the visible model inside is 1 unit long along +Y.
+        /// </summary>
+        private Transform Limb(string limbName, GameObject model, float thickness, float scale, bool mirror)
+        {
+            var container = new GameObject(limbName).transform;
+            container.SetParent(_rig, false);
+            if (model != null)
+            {
+                var t = CharacterSkin.Spawn(model, container, limbName + " Model", 1f, mirror);
+                t.localScale = new Vector3(t.localScale.x * scale, t.localScale.y, t.localScale.z * scale);
+            }
+            else
+            {
+                Part(PrimitiveType.Capsule, limbName + " Shape", container, new Vector3(0f, 0.5f, 0f), new Vector3(thickness, 0.5f, thickness), look.body);
+            }
+            return container;
+        }
+
+        private Transform Glove(string gloveName, Color color, GameObject model, bool mirror, float scale)
         {
             var glove = new GameObject(gloveName).transform;
             glove.SetParent(_rig, false);
-            Part(PrimitiveType.Sphere, "Fist", glove, Vector3.zero, new Vector3(0.17f, 0.15f, 0.2f), color);
-            Part(PrimitiveType.Cylinder, "Cuff", glove, new Vector3(0f, 0f, -0.1f), new Vector3(0.13f, 0.03f, 0.13f), look.body, Quaternion.Euler(90f, 0f, 0f));
+            if (model != null)
+            {
+                CharacterSkin.Spawn(model, glove, gloveName + " Model", scale, mirror);
+            }
+            else
+            {
+                Part(PrimitiveType.Sphere, "Fist", glove, Vector3.zero, new Vector3(0.17f, 0.15f, 0.2f), color);
+                Part(PrimitiveType.Cylinder, "Cuff", glove, new Vector3(0f, 0f, -0.1f), new Vector3(0.13f, 0.03f, 0.13f), look.body, Quaternion.Euler(90f, 0f, 0f));
+            }
             return glove;
+        }
+
+        /// <summary>Swaps every material for a see-through copy of <see cref="ghostMaterial"/>, keeping colors and textures.</summary>
+        private void ApplyOpacity()
+        {
+            if (bodyOpacity >= 0.999f) return;
+            if (ghostMaterial == null)
+            {
+                Debug.LogWarning($"[{nameof(RobotAvatar)}] Body Opacity needs a Ghost Material (a transparent URP material).", this);
+                return;
+            }
+
+            foreach (var renderer in GetComponentsInChildren<Renderer>(true))
+            {
+                if (solidGloves && (renderer.transform.IsChildOf(_leftGlove) || renderer.transform.IsChildOf(_rightGlove))) continue;
+
+                var materials = renderer.materials;
+                for (var i = 0; i < materials.Length; i++)
+                {
+                    var original = materials[i];
+                    var ghost = new Material(ghostMaterial);
+                    var color = original.HasProperty("_BaseColor") ? original.GetColor("_BaseColor") : original.color;
+                    color.a *= bodyOpacity;
+                    ghost.color = color;
+                    if (original.HasProperty("_BaseMap") && ghost.HasProperty("_BaseMap")) ghost.SetTexture("_BaseMap", original.GetTexture("_BaseMap"));
+                    materials[i] = ghost;
+                }
+                renderer.materials = materials;
+            }
         }
 
         private static Transform Part(PrimitiveType type, string partName, Transform parent, Vector3 localPosition, Vector3 localScale, Color color)
@@ -280,22 +364,22 @@ namespace SportsMayhem.Avatar
             forearm.gameObject.SetActive(showArms);
             if (showArms)
             {
-                PlaceLimb(upperArm, shoulder, elbow, 0.08f);
-                PlaceLimb(forearm, elbow, reached, 0.07f);
+                PlaceLimb(upperArm, shoulder, elbow);
+                PlaceLimb(forearm, elbow, reached);
             }
         }
 
         private Vector3 GuardPosition(float side) => new Vector3(side * 0.16f, 0.12f, 0.3f);
 
-        /// <summary>Stretch a capsule (2 units tall along local Y) between two points.</summary>
-        private static void PlaceLimb(Transform limb, Vector3 from, Vector3 to, float thickness)
+        /// <summary>Points a limb container from one joint to the next and stretches it to fit.</summary>
+        private static void PlaceLimb(Transform limb, Vector3 from, Vector3 to)
         {
             var direction = to - from;
             var length = direction.magnitude;
             if (length < 1e-4f) return;
-            limb.localPosition = (from + to) * 0.5f;
+            limb.localPosition = from;
             limb.localRotation = Quaternion.FromToRotation(Vector3.up, direction / length);
-            limb.localScale = new Vector3(thickness, length * 0.5f, thickness);
+            limb.localScale = new Vector3(1f, length, 1f);
         }
     }
 }
