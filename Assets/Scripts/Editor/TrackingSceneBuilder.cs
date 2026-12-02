@@ -146,13 +146,15 @@ namespace SportsMayhem.EditorTools
             var tracker = tracking.AddComponent<PoseTracker>();
             var recorder = tracking.AddComponent<PoseRecorder>();
             var calibration = tracking.AddComponent<CalibrationController>();
+            var light = tracking.AddComponent<LightMeter>();
 
             var lite = FindModel("pose_landmarker_lite");
             var full = FindModel("pose_landmarker_full");
             SetReferences(live, ("liteModel", lite), ("fullModel", full));
             SetReferences(tracker, ("liveSource", live), ("playbackSource", playback));
             SetReferences(recorder, ("tracker", tracker));
-            SetReferences(calibration, ("tracker", tracker));
+            SetReferences(light, ("tracker", tracker));
+            SetReferences(calibration, ("tracker", tracker), ("lightMeter", light));
             return (tracker, calibration, lite != null && full != null);
         }
 

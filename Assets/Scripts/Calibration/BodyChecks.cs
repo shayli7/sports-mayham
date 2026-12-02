@@ -10,6 +10,8 @@ namespace SportsMayhem.Calibration
         None,
         NoPerson,
         TooDark,
+        /// <summary>Dim enough to slow the camera down. Calibration waits for more light; play does not pause for it.</summary>
+        TooDim,
         TooClose,
         TooFar,
         TooFarLeft,
@@ -36,9 +38,6 @@ namespace SportsMayhem.Calibration
             [Tooltip("Allowed vertical range for the shoulder midpoint (0 = bottom, 1 = top).")]
             public float minCenterY = 0.3f;
             public float maxCenterY = 0.75f;
-
-            [Tooltip("Average camera brightness (0..1) below which the room counts as too dark.")]
-            public float minBrightness = 0.15f;
 
             [Range(0f, 1f)] public float minVisibility = 0.5f;
         }
@@ -68,11 +67,12 @@ namespace SportsMayhem.Calibration
 
         /// <summary>
         /// Full check used while calibrating: person found, at the right distance, centered, hands visible.
-        /// Pass brightness &lt; 0 when unknown (e.g. during playback).
+        /// Light comes from the <see cref="LightMeter"/> (Unknown during playback). Calibration waits until the light is good.
         /// </summary>
-        public static FramingIssue CheckFraming(PoseFrame pose, Limits limits, float brightness)
+        public static FramingIssue CheckFraming(PoseFrame pose, Limits limits, LightLevel light)
         {
-            var basic = CheckTracking(pose, limits, brightness);
+            if (light == LightLevel.Dim) return FramingIssue.TooDim;
+            var basic = CheckTracking(pose, limits, light);
             if (basic != FramingIssue.None) return basic;
 
             var width = ScreenShoulderWidth(pose);
@@ -95,9 +95,9 @@ namespace SportsMayhem.Calibration
         }
 
         /// <summary>Lighter check used during play: is the head and both shoulders still trackable?</summary>
-        public static FramingIssue CheckTracking(PoseFrame pose, Limits limits, float brightness)
+        public static FramingIssue CheckTracking(PoseFrame pose, Limits limits, LightLevel light)
         {
-            if (brightness >= 0f && brightness < limits.minBrightness) return FramingIssue.TooDark;
+            if (light == LightLevel.TooDark) return FramingIssue.TooDark;
             if (!pose.hasPose) return FramingIssue.NoPerson;
 
             if (!pose.IsVisible(PoseJoint.Nose, limits.minVisibility) ||
@@ -123,7 +123,8 @@ namespace SportsMayhem.Calibration
             {
                 case FramingIssue.None: return "Perfect, hold still";
                 case FramingIssue.NoPerson: return "Step in front of the camera so your head and shoulders are visible";
-                case FramingIssue.TooDark: return "It's too dark. Turn on a light in front of you";
+                case FramingIssue.TooDark: return "It's too dark. Turn on the lights or face a lamp before continuing";
+                case FramingIssue.TooDim: return "The light is dim and slows the camera down. Turn up the lights, or face a lamp, before continuing";
                 case FramingIssue.TooClose: return "Step back a little";
                 case FramingIssue.TooFar: return "Come a little closer";
                 case FramingIssue.TooFarLeft: return "Move to your right";
