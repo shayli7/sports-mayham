@@ -69,6 +69,32 @@ namespace SportsMayhem.Core
             });
         }
 
+        /// <summary>Sharp "pok" of a ball leaving a paddle.</summary>
+        public static AudioClip PaddleHit()
+        {
+            return Make("PaddleHit", 0.1f, (t, n) =>
+            {
+                var tone = Mathf.Sin(2f * Mathf.PI * 1150f * t) * 0.6f + Mathf.Sin(2f * Mathf.PI * 2300f * t) * 0.25f;
+                return (tone * Mathf.Exp(-t * 60f) + n * Mathf.Exp(-t * 140f) * 0.5f) * 0.85f;
+            });
+        }
+
+        /// <summary>Hollow "tock" of the ball landing on the table.</summary>
+        public static AudioClip TableBounce()
+        {
+            return Make("TableBounce", 0.14f, (t, n) =>
+            {
+                var tone = Mathf.Sin(2f * Mathf.PI * 520f * t) * 0.7f + Mathf.Sin(2f * Mathf.PI * 1040f * t) * 0.3f;
+                return (tone * Mathf.Exp(-t * 45f) + n * Mathf.Exp(-t * 120f) * 0.2f) * 0.8f;
+            });
+        }
+
+        /// <summary>Light tick of the ball clipping the net.</summary>
+        public static AudioClip NetTick()
+        {
+            return Make("NetTick", 0.09f, (t, n) => (Mathf.Sin(2f * Mathf.PI * 2600f * t) * 0.4f + n * 0.5f) * Mathf.Exp(-t * 90f) * 0.6f);
+        }
+
         private delegate float Generator(float time, float noise);
 
         private static AudioClip Make(string clipName, float seconds, Generator generator)

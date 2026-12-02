@@ -1,5 +1,6 @@
 using System;
 using SportsMayhem.Calibration;
+using SportsMayhem.Core;
 using SportsMayhem.Gestures;
 using UnityEngine;
 using UnityEngine.SceneManagement;

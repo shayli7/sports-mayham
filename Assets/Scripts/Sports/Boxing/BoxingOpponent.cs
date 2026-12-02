@@ -1,13 +1,12 @@
 using System;
 using SportsMayhem.Avatar;
+using SportsMayhem.Core;
 using SportsMayhem.Gestures;
 using UnityEngine;
 using Random = UnityEngine.Random;
 
 namespace SportsMayhem.Boxing
 {
-    public enum Difficulty { Easy, Normal, Hard }
-
     public enum OpponentAttack { LeftHook, RightHook, Straight }
 
     public enum HitOutcome { None, Missed, Blocked, Hit, Counter, Interrupt }

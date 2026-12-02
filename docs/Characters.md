@@ -5,8 +5,9 @@ Every visible model in the game is a prefab:
 | Folder | Contents |
 |---|---|
 | `Assets/Prefabs/Characters` | `PlayerRobot`, `OpponentRobot` |
-| `Assets/Prefabs/Environment` | `BoxingRing`, `Floor` |
-| `Assets/Materials/Characters`, `Environment`, `Effects` | Their materials (`Effects/AvatarGhost` = see-through player) |
+| `Assets/Prefabs/Environment` | `BoxingRing`, `TableTennisTable`, `Floor` |
+| `Assets/Prefabs/Props` | `PingPongBall`, `PaddlePlayer`, `PaddleOpponent`, `BounceMarker` |
+| `Assets/Materials/Characters`, `Environment`, `Props`, `Effects` | Their materials (`Effects/AvatarGhost` = see-through player) |
 | `Assets/Models/Characters`, `Environment` | Put your own imported models (FBX) here |
 
 These are created by **Sports Mayhem → Create … Scene** (only what's missing), or recreated with

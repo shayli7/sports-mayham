@@ -3,7 +3,9 @@ using System.Linq;
 using SportsMayhem.Avatar;
 using SportsMayhem.Boxing;
 using SportsMayhem.Calibration;
+using SportsMayhem.Core;
 using SportsMayhem.Gestures;
+using SportsMayhem.TableTennis;
 using SportsMayhem.Tracking;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -16,6 +18,7 @@ namespace SportsMayhem.EditorTools
     {
         private const string ScenePath = "Assets/Scenes/TrackingTest.unity";
         private const string BoxingScenePath = "Assets/Scenes/Boxing.unity";
+        private const string TableTennisScenePath = "Assets/Scenes/TableTennis.unity";
         private const string MediaPipePackageFolder = "Packages/com.github.homuler.mediapipe";
 
         [MenuItem("Sports Mayhem/Create Tracking Test Scene")]
@@ -62,7 +65,7 @@ namespace SportsMayhem.EditorTools
             var avatar = CreatePlayer(tracker, bodyOpacity: 0.35f);
 
             var camera = Camera.main;
-            BoxingCamera boxingCamera = null;
+            SportCamera boxingCamera = null;
             if (camera != null)
             {
                 camera.transform.SetPositionAndRotation(new Vector3(0f, 2.1f, -1.5f), Quaternion.Euler(12f, 0f, 0f));
@@ -70,7 +73,7 @@ namespace SportsMayhem.EditorTools
                 camera.nearClipPlane = 0.1f;
                 camera.clearFlags = CameraClearFlags.SolidColor;
                 camera.backgroundColor = new Color(0.05f, 0.05f, 0.08f);
-                boxingCamera = camera.gameObject.AddComponent<BoxingCamera>();
+                boxingCamera = camera.gameObject.AddComponent<SportCamera>();
                 SetReferences(boxingCamera, ("avatar", avatar));
                 SetFloat(boxingCamera, "followBody", 0.6f);
             }
@@ -107,6 +110,66 @@ namespace SportsMayhem.EditorTools
             SaveAndReport(scene, BoxingScenePath, modelsFound);
         }
 
+        [MenuItem("Sports Mayhem/Create Table Tennis Scene")]
+        public static void CreateTableTennisScene()
+        {
+            if (!ConfirmReplace(TableTennisScenePath)) return;
+            PrefabLibrary.EnsureAll();
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single);
+            var (tracker, calibration, modelsFound) = CreateTrackingRig();
+
+            // Player behind the near end of the table, seen from behind (third person, like Wii Sports), see-through body.
+            var playerHeight = 1.25f;
+            var avatar = CreatePlayer(tracker, 0.35f, new Vector3(0f, playerHeight, -2.25f));
+            var playerObject = avatar.gameObject;
+            var paddle = playerObject.AddComponent<PlayerPaddle>();
+            var strike = playerObject.AddComponent<PlayerStrike>();
+            SetReferences(paddle, ("player", avatar), ("paddlePrefab", PrefabLibrary.PaddlePlayerPrefab));
+            SetReferences(strike, ("paddle", paddle));
+
+            var camera = Camera.main;
+            SportCamera sportCamera = null;
+            if (camera != null)
+            {
+                camera.transform.SetPositionAndRotation(new Vector3(0f, 2.3f, -4.4f), Quaternion.Euler(17f, 0f, 0f));
+                camera.fieldOfView = 58f;
+                camera.nearClipPlane = 0.1f;
+                camera.clearFlags = CameraClearFlags.SolidColor;
+                camera.backgroundColor = new Color(0.07f, 0.08f, 0.11f);
+                sportCamera = camera.gameObject.AddComponent<SportCamera>();
+                SetReferences(sportCamera, ("avatar", avatar));
+                SetFloat(sportCamera, "followBody", 0.6f);
+            }
+
+            var table = PlaceComponent<TableTennisTable>(PrefabLibrary.TableTennisTablePrefab, Vector3.zero);
+            PlacePrefab(PrefabLibrary.Floor, Vector3.zero);
+
+            var ball = PlaceComponent<PingPongBall>(PrefabLibrary.PingPongBallPrefab, new Vector3(0f, 1.2f, -1f));
+            SetReferences(ball, ("table", table));
+
+            // The opponent faces the player. Its look comes from its Character Prefab and Paddle Prefab fields.
+            var opponentObject = new GameObject("Opponent");
+            opponentObject.transform.SetPositionAndRotation(new Vector3(0f, playerHeight, 2.25f), Quaternion.Euler(0f, 180f, 0f));
+            var opponent = opponentObject.AddComponent<TableTennisOpponent>();
+            SetReferences(opponent, ("ball", ball), ("playerTarget", playerObject.transform),
+                ("characterPrefab", PrefabLibrary.OpponentRobot), ("paddlePrefab", PrefabLibrary.PaddleOpponentPrefab));
+
+            var game = new GameObject("Table Tennis");
+            var match = game.AddComponent<TableTennisMatch>();
+            var hud = game.AddComponent<TableTennisHud>();
+            var feel = game.AddComponent<TableTennisFeel>();
+            SetReferences(match, ("calibration", calibration), ("table", table), ("ball", ball), ("paddle", paddle), ("strike", strike), ("opponent", opponent));
+            SetReferences(hud, ("match", match), ("calibration", calibration), ("strike", strike), ("paddle", paddle));
+            SetReferences(feel, ("match", match), ("sportCamera", sportCamera));
+
+            var marker = PlaceComponent<BounceMarker>(PrefabLibrary.BounceMarkerPrefab, Vector3.zero);
+            SetReferences(marker, ("match", match), ("player", playerObject.transform));
+
+            new GameObject("Performance HUD").AddComponent<PerformanceHud>();
+
+            SaveAndReport(scene, TableTennisScenePath, modelsFound);
+        }
+
         [MenuItem("Sports Mayhem/Clear Saved Calibration")]
         public static void ClearCalibration()
         {
@@ -127,10 +190,10 @@ namespace SportsMayhem.EditorTools
         /// The player: an empty "Player" object with the driver. The look comes from its Character Prefab
         /// field (PlayerRobot by default): swap that field to change the model.
         /// </summary>
-        private static PlayerAvatarDriver CreatePlayer(PoseTracker tracker, float bodyOpacity)
+        private static PlayerAvatarDriver CreatePlayer(PoseTracker tracker, float bodyOpacity, Vector3? position = null)
         {
             var player = new GameObject("Player");
-            player.transform.position = new Vector3(0f, 1.4f, 0f); // shoulder height
+            player.transform.position = position ?? new Vector3(0f, 1.4f, 0f); // shoulder height
             var driver = player.AddComponent<PlayerAvatarDriver>();
             SetReferences(driver, ("tracker", tracker), ("characterPrefab", PrefabLibrary.PlayerRobot), ("ghostMaterial", PrefabLibrary.GhostMaterial));
             SetFloat(driver, "bodyOpacity", bodyOpacity);
@@ -156,6 +219,15 @@ namespace SportsMayhem.EditorTools
             SetReferences(light, ("tracker", tracker));
             SetReferences(calibration, ("tracker", tracker), ("lightMeter", light));
             return (tracker, calibration, lite != null && full != null);
+        }
+
+        /// <summary>Puts a prefab in the scene and returns one of its components (the prefab's root must have it).</summary>
+        private static T PlaceComponent<T>(GameObject prefab, Vector3 position) where T : Component
+        {
+            if (prefab == null) return null;
+            var instance = (GameObject)PrefabUtility.InstantiatePrefab(prefab);
+            instance.transform.position = position;
+            return instance.GetComponent<T>();
         }
 
         private static void PlacePrefab(GameObject prefab, Vector3 position)
