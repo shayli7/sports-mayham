@@ -39,14 +39,29 @@ namespace SportsMayhem.Gestures
         [SerializeField] private float lostHandMemory = 0.3f;
         [Range(0f, 1f)] [SerializeField] private float minPointVisibility = 0.2f;
 
-        [Header("Dodge (in shoulder widths)")]
+        [Header("Dodge (in shoulder widths, measured from where the player is standing)")]
+        [Tooltip("How far sideways from the usual stance counts as a dodge.")]
         [SerializeField] private float sideDodge = 0.6f;
+        [Tooltip("How far down from the usual stance counts as a duck.")]
         [SerializeField] private float duck = 0.45f;
+        [Tooltip("Seconds. The 'usual stance' slowly follows where the player stands, so only a quick move away from it " +
+                 "is a dodge, and standing off-center or crouching in a boxing stance never counts as one.")]
+        [SerializeField] private float stanceFollowSeconds = 2f;
+        [Tooltip("A dodge ends when the player is back within this fraction of the dodge distance.")]
+        [Range(0.3f, 1f)] [SerializeField] private float dodgeExit = 0.6f;
+        [Tooltip("Seconds a dodge still counts after the player has moved back (tracking and reactions lag slightly).")]
+        [SerializeField] private float dodgeGrace = 0.25f;
 
         public GuardStance Stance { get; private set; }
         public bool LeftGuard => _left.counted;
         public bool RightGuard => _right.counted;
         public Dodge CurrentDodge { get; private set; }
+
+        /// <summary>Movement away from the player's usual stance, in shoulder widths (x = their right, y = up). For debugging.</summary>
+        public Vector2 Shift { get; private set; }
+        /// <summary>True if the player was dodging at any moment in the last <paramref name="seconds"/>.</summary>
+        public bool DodgedWithin(float seconds) => CurrentDodge != Dodge.None || Time.unscaledTime - _lastDodgeTime <= seconds;
+        public float DodgeGrace => dodgeGrace;
 
         /// <summary>Guard zone on the camera image (0..1, y up), for debug drawing.</summary>
         public Rect GuardZone { get; private set; }
@@ -55,6 +70,11 @@ namespace SportsMayhem.Gestures
         public Vector2 RightHandPoint => _right.point;
 
         public event Action<Dodge> DodgeStarted;
+
+        private Vector2 _stance;
+        private bool _hasStance;
+        private double _stanceTime;
+        private float _lastDodgeTime = float.NegativeInfinity;
 
         private readonly HandGuard _left = new HandGuard();
         private readonly HandGuard _right = new HandGuard();
@@ -190,19 +210,44 @@ namespace SportsMayhem.Gestures
 
         private void UpdateDodge(PoseFrame pose, float aspect)
         {
-            var dodge = Dodge.None;
-            if (BodyChecks.TryGetBodyShift(pose, aspect, out var shift))
+            if (!BodyChecks.TryGetBodyShift(pose, aspect, out var raw))
             {
-                if (shift.y < -duck) dodge = Dodge.Duck;
-                else if (shift.x < -sideDodge) dodge = Dodge.Left;
-                else if (shift.x > sideDodge) dodge = Dodge.Right;
+                SetDodge(Dodge.None);
+                return;
             }
 
-            if (dodge != CurrentDodge)
+            // Where the player is now, compared with where they have been standing for the last moment.
+            var dt = (float)(pose.time - _stanceTime);
+            if (!_hasStance || dt <= 0f || dt > 1f)
             {
-                CurrentDodge = dodge;
-                if (dodge != Dodge.None) DodgeStarted?.Invoke(dodge);
+                _stance = raw;
+                _hasStance = true;
             }
+            else
+            {
+                _stance = Vector2.Lerp(_stance, raw, 1f - Mathf.Exp(-dt / Mathf.Max(stanceFollowSeconds, 0.1f)));
+            }
+            _stanceTime = pose.time;
+
+            var shift = raw - _stance;
+            Shift = shift;
+
+            // Enter at the full distance, leave at a fraction of it (so it doesn't flicker at the edge).
+            var factor = CurrentDodge == Dodge.None ? 1f : dodgeExit;
+            var dodge = Dodge.None;
+            if (shift.y < -duck * factor) dodge = Dodge.Duck;
+            else if (shift.x < -sideDodge * factor) dodge = Dodge.Left;
+            else if (shift.x > sideDodge * factor) dodge = Dodge.Right;
+
+            SetDodge(dodge);
+        }
+
+        private void SetDodge(Dodge dodge)
+        {
+            if (dodge != Dodge.None) _lastDodgeTime = Time.unscaledTime;
+            if (dodge == CurrentDodge) return;
+            CurrentDodge = dodge;
+            if (dodge != Dodge.None) DodgeStarted?.Invoke(dodge);
         }
     }
 }

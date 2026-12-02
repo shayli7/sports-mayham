@@ -187,7 +187,7 @@ namespace SportsMayhem.Boxing
             if (!AcceptingInput) return;
 
             DefenseOutcome outcome;
-            if (defense.CurrentDodge != Dodge.None)
+            if (defense.DodgedWithin(defense.DodgeGrace))
             {
                 outcome = DefenseOutcome.Dodged;
                 damage = 0f;
@@ -219,6 +219,8 @@ namespace SportsMayhem.Boxing
 
             Stats.damageTaken += damage;
             PlayerHealth = Mathf.Max(0f, PlayerHealth - damage);
+            Debug.Log($"[Defense] {attack}: {outcome}, damage {damage:F1} (dodge {defense.CurrentDodge}, move from stance " +
+                      $"x {defense.Shift.x:F2} y {defense.Shift.y:F2}, guard {defense.Stance})");
             OpponentAttackResolved?.Invoke(attack, outcome, damage);
 
             if (PlayerHealth <= 0f) StartKnockdown(opponentDown: false);

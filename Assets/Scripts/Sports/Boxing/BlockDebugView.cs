@@ -138,6 +138,8 @@ namespace SportsMayhem.Boxing
             DrawDot(defense.LeftHandPoint, defense.LeftGuard ? Color.green : new Color(0.25f, 0.55f, 1f));
             DrawDot(defense.RightHandPoint, defense.RightGuard ? Color.green : new Color(1f, 0.3f, 0.3f));
             GUI.Label(new Rect(box.x, box.y - size * 1.6f, size * 20f, size * 1.6f), $"Guard zone (camera view): {defense.Stance}", _label);
+            GUI.Label(new Rect(16f, UnityEngine.Screen.height * 0.2f, size * 30f, size * 1.6f),
+                $"Move from stance: x {defense.Shift.x:F2}  y {defense.Shift.y:F2}   (dodge at ±0.6 / -0.45)   Dodge: {defense.CurrentDodge}", _label);
         }
 
         private void DrawDot(Vector2 point, Color color)

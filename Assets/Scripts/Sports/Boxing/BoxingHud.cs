@@ -15,7 +15,7 @@ namespace SportsMayhem.Boxing
         [SerializeField] private bool showDefenseHints = true;
 
         private readonly List<Popup> _popups = new List<Popup>();
-        private GUIStyle _big, _medium, _small, _button;
+        private GUIStyle _big, _medium, _small, _button, _popup;
         private Texture2D _white;
 
         private struct Popup
@@ -135,8 +135,11 @@ namespace SportsMayhem.Boxing
             {
                 var color = p.color;
                 color.a = 1f - Mathf.Clamp01((p.age - 0.6f) / 0.5f);
+                // One line, sized to the text (no wrapping, so nothing gets cut off) and kept inside the screen.
+                var size = _popup.CalcSize(new GUIContent(p.text));
+                var x = Mathf.Clamp(p.position.x * w - size.x * 0.5f, 8f, Mathf.Max(8f, w - size.x - 8f));
                 var y = (p.position.y - p.age * 0.06f) * h;
-                Label(new Rect(p.position.x * w - w * 0.25f, y, w * 0.5f, _medium.fontSize * 1.5f), p.text, _medium, color);
+                Label(new Rect(x, y, size.x + 4f, size.y), p.text, _popup, color);
             }
         }
 
@@ -254,8 +257,10 @@ namespace SportsMayhem.Boxing
             _medium ??= new GUIStyle(GUI.skin.label) { alignment = TextAnchor.MiddleCenter, fontStyle = FontStyle.Bold, wordWrap = true };
             _small ??= new GUIStyle(GUI.skin.label) { alignment = TextAnchor.MiddleCenter, wordWrap = true };
             _button ??= new GUIStyle(GUI.skin.button);
+            _popup ??= new GUIStyle(GUI.skin.label) { alignment = TextAnchor.MiddleCenter, fontStyle = FontStyle.Bold, wordWrap = false, clipping = TextClipping.Overflow };
             _big.fontSize = size * 2;
             _medium.fontSize = Mathf.RoundToInt(size * 1.1f);
+            _popup.fontSize = Mathf.RoundToInt(size * 1.0f);
             _small.fontSize = Mathf.RoundToInt(size * 0.75f);
             _button.fontSize = Mathf.RoundToInt(size * 1.1f);
         }
