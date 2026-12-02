@@ -57,6 +57,28 @@ namespace SportsMayhem.Tracking
         public WebCamTexture CameraTexture => _webCam;
         public override string Status => _status;
 
+        /// <summary>How fast each step of the tracking pipeline runs (updated once a second). For diagnosing low tracking FPS.</summary>
+        public struct PipelineStats
+        {
+            /// <summary>New camera images per second. Webcams drop to 10-15 in dim light.</summary>
+            public float cameraFps;
+            /// <summary>Camera images handed to the model per second (limited by reading frames back from the GPU).</summary>
+            public float submittedFps;
+            /// <summary>Results coming back from the model per second (the real tracking FPS).</summary>
+            public float resultFps;
+            /// <summary>Milliseconds from handing an image to the model until its result arrives.</summary>
+            public float modelMs;
+            /// <summary>Milliseconds spent waiting for a camera image to be read back from the GPU.</summary>
+            public float readbackMs;
+        }
+
+        public PipelineStats Stats => _stats;
+        private PipelineStats _stats;
+        private int _cameraFrames, _submitted, _results;
+        private float _statsTimer;
+        private volatile float _modelMs;
+        private float _readbackMs;
+
         // Camera image -> MediaPipe -> callback (MediaPipe's thread) -> _pending -> Update (main thread) -> Emit.
         private readonly object _lock = new object();
         private readonly RawPose _pending = new RawPose();
@@ -186,8 +208,10 @@ namespace SportsMayhem.Tracking
                 var rotation = (RotationAngle)_webCam.videoRotationAngle;
                 var flips = ImageTransformationOptions.Build(true, _webCam.videoVerticallyMirrored, rotation);
 
+                var readbackStart = Time.realtimeSinceStartup;
                 request = textureFrame.ReadTextureAsync(_webCam, flips.flipHorizontally, flips.flipVertically);
                 yield return waitForReadback;
+                _readbackMs = Mathf.Lerp(_readbackMs, (Time.realtimeSinceStartup - readbackStart) * 1000f, 0.1f);
 
                 if (request.hasError || _landmarker == null)
                 {
@@ -205,6 +229,7 @@ namespace SportsMayhem.Tracking
 
                 _submittedRotation = (int)rotation;
                 _landmarker.DetectAsync(image, timestamp, processingOptions);
+                _submitted++;
             }
         }
 
@@ -236,11 +261,35 @@ namespace SportsMayhem.Tracking
                 _pendingVersion++;
             }
 
+            System.Threading.Interlocked.Increment(ref _results);
+            _modelMs = Mathf.Lerp(_modelMs, _clock.ElapsedMilliseconds - timestampMs, 0.1f);
             PerformanceHud.ReportTrackingResult();
+        }
+
+        private void UpdateStats()
+        {
+            if (_webCam != null && _webCam.didUpdateThisFrame) _cameraFrames++;
+
+            _statsTimer += Time.unscaledDeltaTime;
+            if (_statsTimer < 1f) return;
+
+            var results = System.Threading.Interlocked.Exchange(ref _results, 0);
+            _stats = new PipelineStats
+            {
+                cameraFps = _cameraFrames / _statsTimer,
+                submittedFps = _submitted / _statsTimer,
+                resultFps = results / _statsTimer,
+                modelMs = _modelMs,
+                readbackMs = _readbackMs,
+            };
+            _cameraFrames = _submitted = 0;
+            _statsTimer = 0f;
         }
 
         private void Update()
         {
+            UpdateStats();
+
             lock (_lock)
             {
                 if (_pendingVersion == _consumedVersion) return;
