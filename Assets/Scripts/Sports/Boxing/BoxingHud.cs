@@ -49,6 +49,7 @@ namespace SportsMayhem.Boxing
             var x = punch.hand == Hand.Left ? 0.38f : 0.62f;
             switch (result.outcome)
             {
+                case HitOutcome.Missed: Add("MISS", new Color(1f, 1f, 1f, 0.7f), x, 0.45f); break;
                 case HitOutcome.Blocked: Add("BLOCKED", Color.gray, x, 0.42f); break;
                 case HitOutcome.Hit: Add($"{punch.Name.ToUpper()}  {result.damage:F0}  ({punch.force:F0} N)", Color.white, x, 0.38f); break;
                 case HitOutcome.Counter: Add($"COUNTER!  {result.damage:F0}  ({punch.force:F0} N)", new Color(1f, 0.85f, 0.2f), x, 0.34f); break;
@@ -233,7 +234,7 @@ namespace SportsMayhem.Boxing
             Center(match.ResultReason, _medium, h * 0.25f, Color.white);
 
             var s = match.Stats;
-            Center($"Punches thrown: {s.punchesThrown}    Landed: {s.punchesLanded}    Accuracy: {s.Accuracy:P0}\n" +
+            Center($"Punches thrown: {s.punchesThrown}    Landed: {s.punchesLanded}    Missed: {s.punchesMissed}    Accuracy: {s.Accuracy:P0}\n" +
                    $"Counters: {s.counters}    Blocked by robot: {s.punchesBlockedByOpponent}\n" +
                    $"Your blocks: {s.blocks} clean, {s.partialBlocks} partial    Dodges: {s.dodges}    Times hit: {s.timesHit}\n" +
                    $"Knockdowns: {s.knockdownsScored} scored, {s.knockdownsTaken} taken",

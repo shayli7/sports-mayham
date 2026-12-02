@@ -91,12 +91,15 @@ namespace SportsMayhem.EditorTools
             var hud = game.AddComponent<BoxingHud>();
             var blocks = game.AddComponent<BlockResolver>();
             var blockDebug = game.AddComponent<BlockDebugView>();
+            var contact = game.AddComponent<PunchContact>();
             SetReferences(punches, ("tracker", tracker));
             SetReferences(defense, ("tracker", tracker));
-            SetReferences(match, ("calibration", calibration), ("punches", punches), ("defense", defense), ("opponent", opponent), ("blocks", blocks));
+            SetReferences(match, ("calibration", calibration), ("punches", punches), ("defense", defense), ("opponent", opponent), ("blocks", blocks), ("contact", contact));
             SetReferences(feel, ("match", match), ("calibration", calibration), ("boxingCamera", boxingCamera), ("player", avatar));
             SetReferences(blocks, ("opponent", opponent), ("player", avatar), ("defense", defense));
-            SetReferences(blockDebug, ("resolver", blocks), ("defense", defense), ("transparentMaterial", PrefabLibrary.GhostMaterial));
+            SetReferences(contact, ("opponent", opponent), ("player", avatar));
+            SetReferences(blockDebug, ("resolver", blocks), ("defense", defense), ("opponent", opponent), ("contact", contact),
+                ("transparentMaterial", PrefabLibrary.GhostMaterial));
             SetReferences(hud, ("match", match), ("feel", feel), ("calibration", calibration));
 
             new GameObject("Performance HUD").AddComponent<PerformanceHud>();

@@ -23,6 +23,8 @@ namespace SportsMayhem.Boxing
         [SerializeField] private DefenseDetector defense;
         [SerializeField] private BoxingOpponent opponent;
         [SerializeField] private BlockResolver blocks;
+        [Tooltip("Checks that the punch's glove actually reached the opponent's head or body hitbox.")]
+        [SerializeField] private PunchContact contact;
 
         [Header("Rules")]
         [SerializeField] private int rounds = 3;
@@ -153,6 +155,18 @@ namespace SportsMayhem.Boxing
             if (!AcceptingInput) return;
             Stats.punchesThrown++;
 
+            // The glove must actually reach the opponent; the hitbox it reached decides head or body.
+            if (contact != null)
+            {
+                if (!contact.TryGetContact(punch, out var target))
+                {
+                    Stats.punchesMissed++;
+                    PlayerPunchResolved?.Invoke(punch, new HitResult(HitOutcome.Missed, 0f));
+                    return;
+                }
+                punch = punch.WithTarget(target);
+            }
+
             var result = opponent.EvaluatePunch(punch);
             switch (result.outcome)
             {
@@ -281,7 +295,7 @@ namespace SportsMayhem.Boxing
     [Serializable]
     public sealed class BoxingStats
     {
-        public int punchesThrown, punchesLanded, punchesBlockedByOpponent, counters;
+        public int punchesThrown, punchesLanded, punchesMissed, punchesBlockedByOpponent, counters;
         public int blocks, partialBlocks, dodges, timesHit;
         public int knockdownsScored, knockdownsTaken;
         public float damageDealt, damageTaken;
@@ -290,7 +304,7 @@ namespace SportsMayhem.Boxing
 
         public void Reset()
         {
-            punchesThrown = punchesLanded = punchesBlockedByOpponent = counters = 0;
+            punchesThrown = punchesLanded = punchesMissed = punchesBlockedByOpponent = counters = 0;
             blocks = partialBlocks = dodges = timesHit = 0;
             knockdownsScored = knockdownsTaken = 0;
             damageDealt = damageTaken = 0f;

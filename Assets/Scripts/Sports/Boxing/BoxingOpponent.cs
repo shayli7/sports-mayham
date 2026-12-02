@@ -10,7 +10,7 @@ namespace SportsMayhem.Boxing
 
     public enum OpponentAttack { LeftHook, RightHook, Straight }
 
-    public enum HitOutcome { None, Blocked, Hit, Counter, Interrupt }
+    public enum HitOutcome { None, Missed, Blocked, Hit, Counter, Interrupt }
 
     public readonly struct HitResult
     {
@@ -58,6 +58,15 @@ namespace SportsMayhem.Boxing
         [SerializeField] private float maxPunchDamage = 12f;
         [SerializeField] private float hookMultiplier = 1.15f;
         [SerializeField] private float uppercutMultiplier = 1.3f;
+
+        [Header("Hitboxes (what the player's glove must reach)")]
+        [Tooltip("Head hitbox size in meters (X/Y across, Z front-to-back).")]
+        [SerializeField] private Vector3 headHitbox = new Vector3(0.4f, 0.4f, 0.4f);
+        [Tooltip("Body hitbox size in meters.")]
+        [SerializeField] private Vector3 bodyHitbox = new Vector3(0.6f, 0.55f, 0.4f);
+        [Tooltip("Meters both hitboxes extend towards the player, because depth from one camera is unreliable " +
+                 "(a straight punch often looks shorter than it is).")]
+        [SerializeField] private float hitboxReachTowardsPlayer = 0.9f;
 
         [Header("Look")]
         [Tooltip("The opponent's model. Used when this object has no CharacterRig child already.")]
@@ -267,6 +276,45 @@ namespace SportsMayhem.Boxing
         }
 
         private float ThinkTime() => Random.Range(_tuning.thinkTime.x, _tuning.thinkTime.y);
+
+        /// <summary>
+        /// A hitbox in world space: center, rotation (aligned with the opponent) and size. The box is stretched
+        /// towards the player by <see cref="hitboxReachTowardsPlayer"/>.
+        /// </summary>
+        public bool GetHitbox(PunchTarget target, out Vector3 center, out Quaternion rotation, out Vector3 size)
+        {
+            rotation = transform.rotation;
+            if (_rig == null)
+            {
+                center = transform.position;
+                size = Vector3.zero;
+                return false;
+            }
+
+            var baseSize = target == PunchTarget.Head ? headHitbox : bodyHitbox;
+            var anchor = target == PunchTarget.Head ? _head.TransformPoint(new Vector3(0f, 0.15f, 0f)) : _rig.torso.TransformPoint(new Vector3(0f, -0.25f, 0f));
+            // Local +Z faces the player: move the center half the extra reach that way.
+            center = anchor + rotation * new Vector3(0f, 0f, hitboxReachTowardsPlayer * 0.5f);
+            size = new Vector3(baseSize.x, baseSize.y, baseSize.z + hitboxReachTowardsPlayer);
+            return true;
+        }
+
+        /// <summary>Which hitbox (if any) contains a world-space point. The head wins if both do.</summary>
+        public bool TryGetHitTarget(Vector3 worldPoint, out PunchTarget target)
+        {
+            foreach (var candidate in new[] { PunchTarget.Head, PunchTarget.Body })
+            {
+                if (!GetHitbox(candidate, out var center, out var rotation, out var size)) break;
+                var local = Quaternion.Inverse(rotation) * (worldPoint - center);
+                if (Mathf.Abs(local.x) <= size.x * 0.5f && Mathf.Abs(local.y) <= size.y * 0.5f && Mathf.Abs(local.z) <= size.z * 0.5f)
+                {
+                    target = candidate;
+                    return true;
+                }
+            }
+            target = PunchTarget.Head;
+            return false;
+        }
 
         /// <summary>True while an attack is being wound up or thrown.</summary>
         public bool IsAttacking => CurrentState == State.WindUp || CurrentState == State.Striking;
