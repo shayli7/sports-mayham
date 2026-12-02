@@ -1,13 +1,13 @@
 using SportsMayhem.Avatar;
 using UnityEngine;
 
-namespace SportsMayhem.Boxing
+namespace SportsMayhem.Core
 {
     /// <summary>
-    /// Boxing camera (placed behind the player in the scene). Follows side steps and ducks (so dodging
-    /// visibly moves you) and adds shake. Put it on the Main Camera.
+    /// Third-person sports camera (placed behind the player in the scene). Follows the character's side steps
+    /// and ducks (so dodging or leaning visibly moves you) and adds shake. Put it on the Main Camera.
     /// </summary>
-    public sealed class BoxingCamera : MonoBehaviour
+    public sealed class SportCamera : MonoBehaviour
     {
         [SerializeField] private PlayerAvatarDriver avatar;
         [Tooltip("How much of the avatar's side-step / duck the camera follows.")]

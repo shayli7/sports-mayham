@@ -17,6 +17,8 @@ namespace SportsMayhem.Calibration
         public enum State { Framing, TPose, Playing }
 
         [SerializeField] private PoseTracker tracker;
+        [Tooltip("Tells calibration when the light is too dim. Found or added automatically when empty.")]
+        [SerializeField] private LightMeter lightMeter;
         [Tooltip("Skip calibration on start when this device already has a saved calibration.")]
         [SerializeField] private bool useSavedCalibration = true;
         [SerializeField] private BodyChecks.Limits limits = new BodyChecks.Limits();
@@ -37,15 +39,17 @@ namespace SportsMayhem.Calibration
         public bool IsPaused { get; private set; }
         public FramingIssue CurrentIssue { get; private set; } = FramingIssue.NoPerson;
 
+        /// <summary>The light level from the <see cref="LightMeter"/> (Unknown when there is none).</summary>
+        public LightLevel Light => lightMeter != null ? lightMeter.Level : LightLevel.Unknown;
+
+        private bool LightBlocks => Light == LightLevel.Dim || Light == LightLevel.TooDark;
+
         public event Action CalibrationCompleted;
         public event Action<bool> PausedChanged;
 
         private float _holdTimer;
         private float _issueTimer;
         private float _goodTimer;
-        private float _brightness = -1f;
-        private float _brightnessTimer;
-        private Color32[] _pixelBuffer;
 
         // T-pose measurement accumulators.
         private int _samples;
@@ -53,11 +57,18 @@ namespace SportsMayhem.Calibration
         private Vector2 _sumScreenCenter;
 
         private Texture2D _white;
-        private GUIStyle _titleStyle, _textStyle, _buttonStyle;
+        private GUIStyle _titleStyle, _textStyle, _buttonStyle, _smallStyle;
 
         private void Start()
         {
             _white = Texture2D.whiteTexture;
+            if (lightMeter == null) lightMeter = GetComponent<LightMeter>();
+            if (lightMeter == null && tracker != null)
+            {
+                // Scenes built before the light meter existed: add it here so they work without being rebuilt.
+                lightMeter = tracker.gameObject.AddComponent<LightMeter>();
+                lightMeter.Initialize(tracker);
+            }
             if (useSavedCalibration && PlayerCalibration.Current.isCalibrated) EnterPlaying();
             else BeginCalibration();
         }
@@ -73,13 +84,13 @@ namespace SportsMayhem.Calibration
         {
             if (tracker == null) return;
             var dt = Time.unscaledDeltaTime;
-            UpdateBrightness(dt);
+            var light = Light;
 
             var pose = tracker.Current;
             switch (CurrentState)
             {
                 case State.Framing:
-                    CurrentIssue = BodyChecks.CheckFraming(pose, limits, _brightness);
+                    CurrentIssue = BodyChecks.CheckFraming(pose, limits, light);
                     _holdTimer = CurrentIssue == FramingIssue.None ? _holdTimer + dt : 0f;
                     if (_holdTimer >= framingHoldTime)
                     {
@@ -90,7 +101,7 @@ namespace SportsMayhem.Calibration
                     break;
 
                 case State.TPose:
-                    CurrentIssue = BodyChecks.CheckTracking(pose, limits, _brightness);
+                    CurrentIssue = light == LightLevel.Dim ? FramingIssue.TooDim : BodyChecks.CheckTracking(pose, limits, light);
                     if (CurrentIssue == FramingIssue.None && BodyChecks.IsTPose(pose, limits.minVisibility))
                     {
                         _holdTimer += dt;
@@ -112,7 +123,8 @@ namespace SportsMayhem.Calibration
 
         private void UpdatePause(PoseFrame pose, float dt)
         {
-            CurrentIssue = BodyChecks.CheckTracking(pose, limits, _brightness);
+            // During play only really dark light pauses the game; dim light is only a calibration matter.
+            CurrentIssue = BodyChecks.CheckTracking(pose, limits, Light);
             if (CurrentIssue != FramingIssue.None)
             {
                 _goodTimer = 0f;
@@ -182,34 +194,6 @@ namespace SportsMayhem.Calibration
             SetPaused(false);
         }
 
-        private void UpdateBrightness(float dt)
-        {
-            var camera = tracker.LiveSource != null ? tracker.LiveSource.CameraTexture : null;
-            if (camera == null || camera.width <= 16)
-            {
-                _brightness = -1f;
-                return;
-            }
-
-            _brightnessTimer -= dt;
-            if (_brightnessTimer > 0f) return;
-            _brightnessTimer = 0.5f;
-
-            var count = camera.width * camera.height;
-            if (_pixelBuffer == null || _pixelBuffer.Length != count) _pixelBuffer = new Color32[count];
-            camera.GetPixels32(_pixelBuffer);
-
-            long sum = 0;
-            var sampled = 0;
-            for (var i = 0; i < count; i += 97) // a sparse sample is plenty for an average
-            {
-                var c = _pixelBuffer[i];
-                sum += (c.r * 299 + c.g * 587 + c.b * 114) / 1000;
-                sampled++;
-            }
-            _brightness = sampled > 0 ? sum / (255f * sampled) : -1f;
-        }
-
         private void OnDisable()
         {
             if (IsPaused && freezeTimeWhenPaused) Time.timeScale = 1f;
@@ -227,7 +211,7 @@ namespace SportsMayhem.Calibration
                 case State.Framing:
                     DrawGuideBox(CurrentIssue == FramingIssue.None ? Color.green : Color.white);
                     DrawBodyDots(tracker.Current);
-                    DrawPanel("Step 1 of 2: Get in position", BodyChecks.Describe(CurrentIssue), _holdTimer / framingHoldTime);
+                    DrawLightStatus(DrawPanel("Step 1 of 2: Get in position", BodyChecks.Describe(CurrentIssue), _holdTimer / framingHoldTime));
                     DrawSkipButton();
                     break;
 
@@ -236,7 +220,7 @@ namespace SportsMayhem.Calibration
                     var hint = CurrentIssue != FramingIssue.None
                         ? BodyChecks.Describe(CurrentIssue)
                         : "Hold both arms straight out to the sides, at shoulder height";
-                    DrawPanel("Step 2 of 2: Make a T", hint, _holdTimer / tPoseHoldTime);
+                    DrawLightStatus(DrawPanel("Step 2 of 2: Make a T", hint, _holdTimer / tPoseHoldTime));
                     DrawSkipButton();
                     break;
 
@@ -266,7 +250,7 @@ namespace SportsMayhem.Calibration
             _buttonStyle.fontSize = Mathf.RoundToInt(size * 0.6f);
         }
 
-        private void DrawPanel(string title, string text, float progress)
+        private Rect DrawPanel(string title, string text, float progress)
         {
             var w = UnityEngine.Screen.width * 0.6f;
             var h = _titleStyle.fontSize * 4.2f;
@@ -280,10 +264,45 @@ namespace SportsMayhem.Calibration
             DrawRect(bar, new Color(1f, 1f, 1f, 0.2f));
             bar.width *= Mathf.Clamp01(progress);
             DrawRect(bar, new Color(0.3f, 1f, 0.4f, 0.9f));
+            return rect;
         }
+
+        /// <summary>Light meter under the instruction panel: a bar, the verdict and the numbers behind it.</summary>
+        private void DrawLightStatus(Rect panel)
+        {
+            if (lightMeter == null || lightMeter.Level == LightLevel.Unknown) return;
+
+            var level = lightMeter.Level;
+            var color = level == LightLevel.Good ? new Color(0.3f, 1f, 0.4f) : level == LightLevel.Dim ? new Color(1f, 0.8f, 0.2f) : new Color(1f, 0.3f, 0.3f);
+            var verdict = level == LightLevel.Good ? "Good" : level == LightLevel.Dim ? "Dim: turn up the lights" : "Too dark: turn on the lights";
+
+            var h = _textStyle.fontSize * 2.6f;
+            var rect = new Rect(panel.x, panel.yMax + 8f, panel.width, h);
+            DrawRect(rect, new Color(0f, 0f, 0f, 0.55f));
+
+            var previous = _textStyle.normal.textColor;
+            _textStyle.normal.textColor = color;
+            GUI.Label(new Rect(rect.x + 16f, rect.y + 2f, rect.width - 32f, h * 0.5f), $"Lighting: {verdict}", _textStyle);
+            _textStyle.normal.textColor = previous;
+
+            var bar = new Rect(rect.x + 24f, rect.y + h * 0.58f, rect.width * 0.5f - 24f, h * 0.14f);
+            DrawRect(bar, new Color(1f, 1f, 1f, 0.2f));
+            bar.width *= Mathf.Clamp01(lightMeter.Score);
+            DrawRect(bar, color);
+
+            var details = $"brightness {Percent(lightMeter.Brightness)}   camera {(lightMeter.CameraFps >= 0f ? lightMeter.CameraFps.ToString("F0") + " FPS" : "-")}";
+            if (lightMeter.Lux >= 0f) details += $"   {lightMeter.Lux:F0} lux";
+            _smallStyle ??= new GUIStyle(_textStyle) { alignment = TextAnchor.MiddleRight };
+            _smallStyle.fontSize = Mathf.RoundToInt(_textStyle.fontSize * 0.6f);
+            GUI.Label(new Rect(rect.x + rect.width * 0.5f, rect.y + h * 0.5f, rect.width * 0.5f - 16f, h * 0.4f), details, _smallStyle);
+        }
+
+        private static string Percent(float value) => value >= 0f ? Mathf.RoundToInt(value * 100f) + "%" : "-";
 
         private void DrawSkipButton()
         {
+            // Skipping would get around the light check, so it only shows once the light is fine.
+            if (LightBlocks) return;
             var size = _buttonStyle.fontSize;
             var rect = new Rect(UnityEngine.Screen.width - size * 7f - 16f, UnityEngine.Screen.height - size * 2.2f - 16f, size * 7f, size * 2.2f);
             if (GUI.Button(rect, PlayerCalibration.Current.isCalibrated ? "Use saved" : "Skip", _buttonStyle)) EnterPlaying();

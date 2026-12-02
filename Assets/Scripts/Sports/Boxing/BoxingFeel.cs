@@ -15,7 +15,7 @@ namespace SportsMayhem.Boxing
     {
         [SerializeField] private BoxingMatch match;
         [SerializeField] private CalibrationController calibration;
-        [SerializeField] private BoxingCamera boxingCamera;
+        [SerializeField] private SportCamera boxingCamera;
         [Tooltip("Gloves light up while the game sees the player guarding.")]
         [SerializeField] private PlayerAvatarDriver player;
 
