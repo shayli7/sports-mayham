@@ -7,10 +7,23 @@ Every visible model in the game is a prefab:
 | `Assets/Prefabs/Characters` | `PlayerRobot`, `OpponentRobot` |
 | `Assets/Prefabs/Environment` | `BoxingRing`, `Floor` |
 | `Assets/Materials/Characters`, `Environment`, `Effects` | Their materials (`Effects/AvatarGhost` = see-through player) |
-| `Assets/Models/Characters`, `Environment` | Put your own imported models (FBX) here |
+| `Assets/Models/Characters`, `Environment` | FBX models: the defaults (`PlayerRobot`, `OpponentRobot`, `BoxingRing`, `Floor`) and your own |
+| `Blender/` | Blender sources of the default models, the script that builds them, and preview renders |
 
-These are created by **Sports Mayhem → Create … Scene** (only what's missing), or recreated with
+The prefabs are created by **Sports Mayhem → Create … Scene** (only what's missing), or recreated with
 **Sports Mayhem → Rebuild Default Prefabs**. Commit them like any other asset.
+
+## Default models
+The default models are built by a script, so they can be regenerated after a change:
+
+```
+blender -b --factory-startup -P Blender/build_models.py
+```
+
+This writes the FBX files into `Assets/Models`, the `.blend` files and previews into `Blender/`. Then run
+**Sports Mayhem → Rebuild Default Prefabs** in Unity. That copies each model into its prefab, adds the
+Character Rig to the robots, and creates the materials (colors and smoothness are set in `PrefabLibrary.cs`,
+keyed by the Blender material name).
 
 Movement lives in separate scripts, not in the models:
 - **Player:** the `Player` object's **Player Avatar Driver** moves the model to follow the camera tracking.
@@ -23,7 +36,7 @@ Movement lives in separate scripts, not in the models:
 To switch back, drag `PlayerRobot` (or `OpponentRobot`) into that field again.
 
 ## Making a character prefab
-The easiest start is to duplicate `PlayerRobot` (Ctrl+D) and replace the shapes inside it with your meshes.
+The easiest start is to duplicate `PlayerRobot` (Ctrl+D) and replace the meshes inside it with yours.
 Or build one from scratch:
 
 1. Import your model into `Assets/Models/Characters`.
@@ -33,7 +46,7 @@ Or build one from scratch:
    MyCharacter            <- add the Character Rig component here
      Torso                <- leans/twists; pivot between the shoulders
        Head               <- turns; pivot at the base of the neck
-     Left Glove           <- pivot at fist center, knuckles +Z
+     Left Glove           <- pivot at fist center, knuckles +Z (the game turns it to point along the forearm)
      Right Glove
      Left Upper Arm       <- optional: empty object, arm mesh inside, 1 unit long along +Y
      Left Forearm

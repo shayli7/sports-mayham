@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using SportsMayhem.Avatar;
 using UnityEditor;
@@ -13,8 +14,9 @@ namespace SportsMayhem.EditorTools
     ///   Assets/Prefabs/Characters    PlayerRobot, OpponentRobot
     ///   Assets/Prefabs/Environment   BoxingRing, Floor
     ///   Assets/Materials/Characters  | Environment | Effects
-    ///   Assets/Models/Characters     | Environment   (put your own imported models here)
+    ///   Assets/Models/Characters     | Environment   (FBX models; the defaults come from Blender/build_models.py)
     ///
+    /// Each prefab is a copy of its FBX model with the right materials, plus a CharacterRig for the robots.
     /// Scene builders call <see cref="EnsureAll"/>, which only creates what's missing. The menu item
     /// "Rebuild Default Prefabs" overwrites the defaults (your own prefabs are never touched).
     /// </summary>
@@ -26,6 +28,13 @@ namespace SportsMayhem.EditorTools
         public const string FloorPath = "Assets/Prefabs/Environment/Floor.prefab";
         public const string GhostMaterialPath = "Assets/Materials/Effects/AvatarGhost.mat";
 
+        public const string PlayerRobotModel = "Assets/Models/Characters/PlayerRobot.fbx";
+        public const string OpponentRobotModel = "Assets/Models/Characters/OpponentRobot.fbx";
+        public const string BoxingRingModel = "Assets/Models/Environment/BoxingRing.fbx";
+        public const string FloorModel = "Assets/Models/Environment/Floor.fbx";
+
+        private static readonly string[] Models = { PlayerRobotModel, OpponentRobotModel, BoxingRingModel, FloorModel };
+
         private static readonly string[] Folders =
         {
             "Assets/Prefabs/Characters", "Assets/Prefabs/Environment",
@@ -33,18 +42,77 @@ namespace SportsMayhem.EditorTools
             "Assets/Models/Characters", "Assets/Models/Environment",
         };
 
+        /// <summary>
+        /// Materials by the name they have in the FBX (the Blender material name). Colors are sRGB hex,
+        /// matching Blender/build_models.py. Smoothness gives the slightly shiny look.
+        /// </summary>
+        private static readonly Dictionary<string, MaterialSpec> MaterialSpecs = new()
+        {
+            // Player: #15F4EE body, pearl white limbs.
+            ["PlayerRobot_Body"] = new("Characters", "15F4EE", 0.82f),
+            ["PlayerRobot_Glove"] = new("Characters", "15F4EE", 0.82f),
+            ["PlayerRobot_Elbow"] = new("Characters", "15F4EE", 0.82f),
+            ["PlayerRobot_Strap"] = new("Characters", "15F4EE", 0.82f),
+            ["PlayerRobot_Pearl"] = new("Characters", "F2F4F7", 0.78f),
+            ["PlayerRobot_Joint"] = new("Characters", "F2F4F7", 0.78f),
+            ["PlayerRobot_Limb"] = new("Characters", "F2F4F7", 0.78f),
+            ["PlayerRobot_Cuff"] = new("Characters", "F2F4F7", 0.78f),
+            ["PlayerRobot_Dark"] = new("Characters", "1C1F26", 0.6f),
+            ["PlayerRobot_Screen"] = new("Characters", "050608", 0.95f),
+            ["PlayerRobot_Eye"] = new("Characters", "B8FFFC", 0.6f, "9BFFFA", 2f),
+            ["PlayerRobot_Glow"] = new("Characters", "15F4EE", 0.6f, "15F4EE", 2f),
+
+            // Opponent: #9B111E body, graphite limbs, light gloves (so the red wind-up glow shows).
+            ["OpponentRobot_Body"] = new("Characters", "9B111E", 0.82f),
+            ["OpponentRobot_Elbow"] = new("Characters", "9B111E", 0.82f),
+            ["OpponentRobot_Cuff"] = new("Characters", "9B111E", 0.82f),
+            ["OpponentRobot_Glove"] = new("Characters", "EDEEF2", 0.82f),
+            ["OpponentRobot_Plate"] = new("Characters", "2A2D35", 0.7f),
+            ["OpponentRobot_Joint"] = new("Characters", "2A2D35", 0.7f),
+            ["OpponentRobot_Limb"] = new("Characters", "2A2D35", 0.7f),
+            ["OpponentRobot_Strap"] = new("Characters", "2A2D35", 0.7f),
+            ["OpponentRobot_Dark"] = new("Characters", "15171C", 0.6f),
+            ["OpponentRobot_Screen"] = new("Characters", "050505", 0.95f),
+            ["OpponentRobot_Eye"] = new("Characters", "FFC24A", 0.6f, "FFB020", 2f),
+            ["OpponentRobot_Glow"] = new("Characters", "E0101E", 0.6f, "E0101E", 2f),
+
+            // Environment: greybox ("skeleton") arena.
+            ["Skeleton_Light"] = new("Environment", "C8CACF", 0.3f),
+            ["Skeleton_Mid"] = new("Environment", "8A8D94", 0.25f),
+            ["Skeleton_Dark"] = new("Environment", "45474D", 0.2f),
+            ["Skeleton_Floor"] = new("Environment", "2C2D31", 0.1f),
+            ["Floor"] = new("Environment", "5A5C66", 0.15f),
+        };
+
+        private readonly struct MaterialSpec
+        {
+            public readonly string Category, Color, Emission;
+            public readonly float Smoothness, EmissionIntensity;
+
+            public MaterialSpec(string category, string color, float smoothness, string emission = null, float emissionIntensity = 0f)
+            {
+                Category = category;
+                Color = color;
+                Smoothness = smoothness;
+                Emission = emission;
+                EmissionIntensity = emissionIntensity;
+            }
+        }
+
         public static CharacterRig PlayerRobot => LoadRig(PlayerRobotPath);
         public static CharacterRig OpponentRobot => LoadRig(OpponentRobotPath);
         public static GameObject BoxingRing => AssetDatabase.LoadAssetAtPath<GameObject>(BoxingRingPath);
         public static GameObject Floor => AssetDatabase.LoadAssetAtPath<GameObject>(FloorPath);
         public static Material GhostMaterial => AssetDatabase.LoadAssetAtPath<Material>(GhostMaterialPath);
 
+        public static bool IsDefaultModel(string assetPath) => Array.IndexOf(Models, assetPath) >= 0;
+
         [MenuItem("Sports Mayhem/Rebuild Default Prefabs")]
         public static void RebuildMenu()
         {
             if (!EditorUtility.DisplayDialog("Rebuild Default Prefabs",
-                    "This overwrites PlayerRobot, OpponentRobot, BoxingRing and Floor (and their materials) with the defaults.\n\n" +
-                    "Your own prefabs are not touched.", "Rebuild", "Cancel"))
+                    "This overwrites PlayerRobot, OpponentRobot, BoxingRing and Floor (and their materials) with the defaults " +
+                    "from the models in Assets/Models.\n\nYour own prefabs are not touched.", "Rebuild", "Cancel"))
             {
                 return;
             }
@@ -61,186 +129,55 @@ namespace SportsMayhem.EditorTools
             AddReadme("Assets/Models/Characters", "Put imported character models (FBX) here. See docs/Characters.md.");
             AddReadme("Assets/Models/Environment", "Put imported environment models (FBX) here.");
 
+            // Re-import so DefaultModelImport's settings apply to models imported before it existed.
+            if (overwrite)
+            {
+                foreach (var model in Models)
+                {
+                    if (File.Exists(model)) AssetDatabase.ImportAsset(model, ImportAssetOptions.ForceUpdate);
+                }
+            }
+
             GetOrCreateGhostMaterial(overwrite);
-            SavePrefab(PlayerRobotPath, overwrite, BuildPlayerRobot);
-            SavePrefab(OpponentRobotPath, overwrite, BuildOpponentRobot);
-            SavePrefab(BoxingRingPath, overwrite, BuildBoxingRing);
-            SavePrefab(FloorPath, overwrite, BuildFloor);
+            SavePrefab(PlayerRobotPath, overwrite, () => BuildCharacter(PlayerRobotModel, "PlayerRobot", 0.5f, 0.34f, 0.34f));
+            SavePrefab(OpponentRobotPath, overwrite, () => BuildCharacter(OpponentRobotModel, "OpponentRobot", 0.54f, 0.3f, 0.3f));
+            SavePrefab(BoxingRingPath, overwrite, () => BuildEnvironment(BoxingRingModel, "BoxingRing"));
+            SavePrefab(FloorPath, overwrite, () => BuildEnvironment(FloorModel, "Floor"));
             AssetDatabase.SaveAssets();
         }
 
         // ---------- Characters ----------
 
-        private static GameObject BuildPlayerRobot()
+        /// <summary>
+        /// Copy of a robot model with a CharacterRig. Proportions must match Blender/build_models.py
+        /// (shoulder width and arm lengths the arm meshes were modeled for).
+        /// </summary>
+        private static GameObject BuildCharacter(string modelPath, string objectName, float shoulderWidth, float upperArm, float forearm)
         {
-            var body = Mat("Characters", "PlayerRobot_Body", new Color(0.85f, 0.86f, 0.9f));
-            var accent = Mat("Characters", "PlayerRobot_Accent", new Color(1f, 0.55f, 0.1f));
-            var visor = Mat("Characters", "PlayerRobot_Visor", new Color(0.1f, 0.9f, 1f));
-            var leftGlove = Mat("Characters", "PlayerRobot_GloveLeft", new Color(0.25f, 0.55f, 1f));
-            var rightGlove = Mat("Characters", "PlayerRobot_GloveRight", new Color(1f, 0.3f, 0.3f));
+            var root = InstantiateModel(modelPath, objectName);
+            if (root == null) return null;
 
-            var root = new GameObject("PlayerRobot");
             var rig = root.AddComponent<CharacterRig>();
-            rig.shoulderWidth = 0.5f;
-            rig.upperArmLength = 0.34f;
-            rig.forearmLength = 0.34f;
+            rig.shoulderWidth = shoulderWidth;
+            rig.upperArmLength = upperArm;
+            rig.forearmLength = forearm;
+            rig.torso = Part(root, "Torso");
+            rig.head = Part(root, "Torso/Head");
+            rig.leftGlove = Part(root, "Left Glove");
+            rig.rightGlove = Part(root, "Right Glove");
+            rig.leftUpperArm = Part(root, "Left Upper Arm");
+            rig.leftForearm = Part(root, "Left Forearm");
+            rig.rightUpperArm = Part(root, "Right Upper Arm");
+            rig.rightForearm = Part(root, "Right Forearm");
 
-            // Chunky body hanging below the shoulders, with a hover ring instead of legs.
-            rig.torso = Empty("Torso", root.transform, Vector3.zero);
-            Shape(PrimitiveType.Cube, "Chest", rig.torso, new Vector3(0f, -0.25f, 0f), new Vector3(0.48f, 0.5f, 0.32f), body);
-            Shape(PrimitiveType.Cube, "Belly Plate", rig.torso, new Vector3(0f, -0.3f, 0.165f), new Vector3(0.25f, 0.25f, 0.02f), accent);
-            Shape(PrimitiveType.Cylinder, "Waist", rig.torso, new Vector3(0f, -0.58f, 0f), new Vector3(0.3f, 0.08f, 0.3f), accent);
-            Shape(PrimitiveType.Cylinder, "Hover Ring", rig.torso, new Vector3(0f, -0.72f, 0f), new Vector3(0.42f, 0.02f, 0.42f), visor);
-            Shape(PrimitiveType.Sphere, "Left Shoulder", rig.torso, new Vector3(-0.25f, 0f, 0f), Vector3.one * 0.15f, accent);
-            Shape(PrimitiveType.Sphere, "Right Shoulder", rig.torso, new Vector3(0.25f, 0f, 0f), Vector3.one * 0.15f, accent);
-            Shape(PrimitiveType.Cylinder, "Neck", rig.torso, new Vector3(0f, 0.06f, 0f), new Vector3(0.1f, 0.05f, 0.1f), accent);
-
-            // Head pivot at the base of the neck; visor and antenna show which way it faces.
-            rig.head = Empty("Head", rig.torso, new Vector3(0f, 0.12f, 0f));
-            Shape(PrimitiveType.Cube, "Skull", rig.head, new Vector3(0f, 0.16f, 0f), new Vector3(0.3f, 0.28f, 0.28f), body);
-            Shape(PrimitiveType.Cube, "Visor", rig.head, new Vector3(0f, 0.18f, 0.14f), new Vector3(0.24f, 0.08f, 0.02f), visor);
-            Shape(PrimitiveType.Cylinder, "Antenna", rig.head, new Vector3(0f, 0.36f, -0.05f), new Vector3(0.02f, 0.07f, 0.02f), accent);
-            Shape(PrimitiveType.Sphere, "Antenna Tip", rig.head, new Vector3(0f, 0.44f, -0.05f), Vector3.one * 0.05f, visor);
-
-            rig.leftUpperArm = Limb("Left Upper Arm", root.transform, 0.08f, body);
-            rig.leftForearm = Limb("Left Forearm", root.transform, 0.07f, body);
-            rig.rightUpperArm = Limb("Right Upper Arm", root.transform, 0.08f, body);
-            rig.rightForearm = Limb("Right Forearm", root.transform, 0.07f, body);
-
-            rig.leftGlove = Glove("Left Glove", root.transform, leftGlove, body);
-            rig.rightGlove = Glove("Right Glove", root.transform, rightGlove, body);
-
-            PoseArms(rig, new Vector3(-0.16f, 0.12f, 0.3f), new Vector3(0.16f, 0.12f, 0.3f));
+            var problem = rig.FindProblem();
+            if (problem != null) Debug.LogError($"[Sports Mayhem] {modelPath}: {problem}.");
             return root;
-        }
-
-        private static GameObject BuildOpponentRobot()
-        {
-            var body = Mat("Characters", "OpponentRobot_Body", new Color(0.25f, 0.22f, 0.3f));
-            var accent = Mat("Characters", "OpponentRobot_Accent", new Color(0.65f, 0.2f, 0.9f));
-            var eye = Mat("Characters", "OpponentRobot_Eye", new Color(1f, 0.15f, 0.1f));
-            var glove = Mat("Characters", "OpponentRobot_Glove", new Color(0.9f, 0.9f, 0.2f));
-
-            var root = new GameObject("OpponentRobot");
-            var rig = root.AddComponent<CharacterRig>();
-            rig.shoulderWidth = 0.54f;
-            rig.upperArmLength = 0.3f;
-            rig.forearmLength = 0.3f;
-
-            rig.torso = Empty("Torso", root.transform, Vector3.zero);
-            Shape(PrimitiveType.Cube, "Chest", rig.torso, new Vector3(0f, -0.25f, 0f), new Vector3(0.5f, 0.5f, 0.32f), body);
-            Shape(PrimitiveType.Cube, "Chest Plate", rig.torso, new Vector3(0f, -0.2f, 0.165f), new Vector3(0.3f, 0.2f, 0.02f), accent);
-            Shape(PrimitiveType.Cylinder, "Waist", rig.torso, new Vector3(0f, -0.58f, 0f), new Vector3(0.3f, 0.08f, 0.3f), accent);
-            Shape(PrimitiveType.Sphere, "Left Shoulder", rig.torso, new Vector3(-0.27f, 0f, 0f), Vector3.one * 0.16f, accent);
-            Shape(PrimitiveType.Sphere, "Right Shoulder", rig.torso, new Vector3(0.27f, 0f, 0f), Vector3.one * 0.16f, accent);
-
-            rig.head = Empty("Head", rig.torso, new Vector3(0f, 0.12f, 0f));
-            Shape(PrimitiveType.Sphere, "Skull", rig.head, new Vector3(0f, 0.15f, 0f), new Vector3(0.3f, 0.3f, 0.3f), body);
-            Shape(PrimitiveType.Cube, "Eye Bar", rig.head, new Vector3(0f, 0.17f, 0.13f), new Vector3(0.22f, 0.06f, 0.05f), eye);
-            Shape(PrimitiveType.Cube, "Crest", rig.head, new Vector3(0f, 0.32f, 0f), new Vector3(0.04f, 0.1f, 0.25f), accent);
-
-            rig.leftUpperArm = Limb("Left Upper Arm", root.transform, 0.08f, body);
-            rig.leftForearm = Limb("Left Forearm", root.transform, 0.07f, body);
-            rig.rightUpperArm = Limb("Right Upper Arm", root.transform, 0.08f, body);
-            rig.rightForearm = Limb("Right Forearm", root.transform, 0.07f, body);
-
-            rig.leftGlove = Glove("Left Glove", root.transform, glove, null);
-            rig.rightGlove = Glove("Right Glove", root.transform, glove, null);
-
-            PoseArms(rig, new Vector3(-0.12f, 0.22f, 0.22f), new Vector3(0.12f, 0.22f, 0.22f));
-            return root;
-        }
-
-        private static Transform Glove(string gloveName, Transform parent, Material fist, Material cuff)
-        {
-            var glove = Empty(gloveName, parent, Vector3.zero);
-            Shape(PrimitiveType.Sphere, "Fist", glove, Vector3.zero, new Vector3(0.17f, 0.15f, 0.2f), fist);
-            if (cuff != null)
-            {
-                Shape(PrimitiveType.Cylinder, "Cuff", glove, new Vector3(0f, 0f, -0.1f), new Vector3(0.13f, 0.03f, 0.13f), cuff, Quaternion.Euler(90f, 0f, 0f));
-            }
-            return glove;
-        }
-
-        /// <summary>An arm container with a capsule 1 unit long along +Y inside (stretched at runtime).</summary>
-        private static Transform Limb(string limbName, Transform parent, float thickness, Material material)
-        {
-            var container = Empty(limbName, parent, Vector3.zero);
-            Shape(PrimitiveType.Capsule, "Shape", container, new Vector3(0f, 0.5f, 0f), new Vector3(thickness, 0.5f, thickness), material);
-            return container;
-        }
-
-        /// <summary>Places gloves and arms in a guard pose so the prefab looks right in the editor.</summary>
-        private static void PoseArms(CharacterRig rig, Vector3 leftGlove, Vector3 rightGlove)
-        {
-            rig.leftGlove.localPosition = leftGlove;
-            rig.rightGlove.localPosition = rightGlove;
-            for (var side = -1f; side <= 1f; side += 2f)
-            {
-                var glove = side < 0f ? leftGlove : rightGlove;
-                var shoulder = rig.ShoulderPosition(side, Quaternion.identity);
-                var pole = shoulder + new Vector3(side * 0.25f, -0.3f, -0.1f);
-                var elbow = TwoBoneIK.Solve(shoulder, glove, rig.upperArmLength, rig.forearmLength, pole, out var reached);
-                rig.PlaceLimb(side < 0f ? rig.leftUpperArm : rig.rightUpperArm, shoulder, elbow);
-                rig.PlaceLimb(side < 0f ? rig.leftForearm : rig.rightForearm, elbow, reached);
-            }
         }
 
         // ---------- Environment ----------
 
-        private static GameObject BuildBoxingRing()
-        {
-            const float size = 5f;
-            const float floorHeight = 0.4f;
-            var half = size * 0.5f;
-
-            var canvas = Mat("Environment", "Ring_Canvas", new Color(0.18f, 0.32f, 0.55f));
-            var apron = Mat("Environment", "Ring_Apron", new Color(0.1f, 0.1f, 0.12f));
-            var arena = Mat("Environment", "Arena_Floor", new Color(0.08f, 0.08f, 0.1f));
-            var post = Mat("Environment", "Ring_Post", new Color(0.85f, 0.85f, 0.9f));
-            var ropes = new[]
-            {
-                Mat("Environment", "Ring_Rope_Red", new Color(0.9f, 0.2f, 0.2f)),
-                Mat("Environment", "Ring_Rope_White", Color.white),
-                Mat("Environment", "Ring_Rope_Blue", new Color(0.2f, 0.4f, 0.95f)),
-            };
-
-            var root = new GameObject("BoxingRing");
-            var t = root.transform;
-            Shape(PrimitiveType.Cube, "Canvas", t, new Vector3(0f, floorHeight - 0.05f, 0f), new Vector3(size, 0.1f, size), canvas);
-            Shape(PrimitiveType.Cube, "Apron", t, new Vector3(0f, floorHeight * 0.5f - 0.05f, 0f), new Vector3(size + 0.4f, floorHeight - 0.1f, size + 0.4f), apron);
-            Shape(PrimitiveType.Plane, "Arena Floor", t, Vector3.zero, new Vector3(4f, 1f, 4f), arena);
-
-            var corners = new[] { new Vector3(-half, 0f, -half), new Vector3(half, 0f, -half), new Vector3(half, 0f, half), new Vector3(-half, 0f, half) };
-            foreach (var corner in corners)
-            {
-                Shape(PrimitiveType.Cylinder, "Post", t, corner + Vector3.up * (floorHeight + 0.6f), new Vector3(0.12f, 0.6f, 0.12f), post);
-            }
-
-            // Three ropes per side, except the side behind the player (it would block the camera).
-            for (var side = 0; side < 4; side++)
-            {
-                var a = corners[side];
-                var b = corners[(side + 1) % 4];
-                if (a.z < 0f && b.z < 0f) continue;
-                for (var r = 0; r < ropes.Length; r++)
-                {
-                    var height = floorHeight + 0.4f + r * 0.35f;
-                    var from = a + Vector3.up * height;
-                    var to = b + Vector3.up * height;
-                    Shape(PrimitiveType.Cylinder, "Rope", t, (from + to) * 0.5f, new Vector3(0.04f, (to - from).magnitude * 0.5f, 0.04f), ropes[r],
-                        Quaternion.FromToRotation(Vector3.up, (to - from).normalized));
-                }
-            }
-            return root;
-        }
-
-        private static GameObject BuildFloor()
-        {
-            var root = new GameObject("Floor");
-            Shape(PrimitiveType.Plane, "Plane", root.transform, Vector3.zero, new Vector3(2f, 1f, 2f), Mat("Environment", "Floor", new Color(0.35f, 0.36f, 0.4f)));
-            return root;
-        }
+        private static GameObject BuildEnvironment(string modelPath, string objectName) => InstantiateModel(modelPath, objectName);
 
         // ---------- Effects ----------
 
@@ -273,6 +210,85 @@ namespace SportsMayhem.EditorTools
 
         // ---------- Helpers ----------
 
+        /// <summary>An unlinked copy of a model, named <paramref name="objectName"/>, with the project's materials.</summary>
+        private static GameObject InstantiateModel(string modelPath, string objectName)
+        {
+            var model = AssetDatabase.LoadAssetAtPath<GameObject>(modelPath);
+            if (model == null)
+            {
+                Debug.LogError($"[Sports Mayhem] Missing model {modelPath}. Run Blender/build_models.py to create it.");
+                return null;
+            }
+
+            var root = Object.Instantiate(model);
+            root.name = objectName;
+            root.transform.localPosition = Vector3.zero;
+            root.transform.localRotation = Quaternion.identity;
+            root.transform.localScale = Vector3.one;
+            ApplyMaterials(root, modelPath);
+            return root;
+        }
+
+        private static void ApplyMaterials(GameObject root, string modelPath)
+        {
+            var cache = new Dictionary<string, Material>();
+            foreach (var renderer in root.GetComponentsInChildren<Renderer>(true))
+            {
+                var materials = renderer.sharedMaterials;
+                for (var i = 0; i < materials.Length; i++)
+                {
+                    var source = materials[i] != null ? materials[i].name : "";
+                    if (!cache.TryGetValue(source, out var material))
+                    {
+                        material = MaterialSpecs.TryGetValue(source, out var spec) ? Mat(source, spec) : null;
+                        if (material == null) Debug.LogWarning($"[Sports Mayhem] {modelPath}: no material settings for '{source}' (on {renderer.name}).");
+                        cache[source] = material;
+                    }
+                    if (material != null) materials[i] = material;
+                }
+                renderer.sharedMaterials = materials;
+            }
+        }
+
+        private static Material Mat(string materialName, MaterialSpec spec)
+        {
+            var path = $"Assets/Materials/{spec.Category}/{materialName}.mat";
+            var material = AssetDatabase.LoadAssetAtPath<Material>(path);
+            var created = material == null;
+            if (created) material = new Material(LitShader()) { name = materialName };
+
+            material.color = Hex(spec.Color);
+            material.SetFloat("_Smoothness", spec.Smoothness);
+            material.SetFloat("_Metallic", 0f);
+            if (spec.Emission != null)
+            {
+                material.EnableKeyword("_EMISSION");
+                var emission = Hex(spec.Emission) * spec.EmissionIntensity;
+                emission.a = 1f;
+                material.SetColor("_EmissionColor", emission);
+                material.globalIlluminationFlags = MaterialGlobalIlluminationFlags.RealtimeEmissive;
+            }
+            else
+            {
+                material.DisableKeyword("_EMISSION");
+                material.SetColor("_EmissionColor", Color.black);
+                material.globalIlluminationFlags = MaterialGlobalIlluminationFlags.EmissiveIsBlack;
+            }
+
+            if (created) AssetDatabase.CreateAsset(material, path);
+            else EditorUtility.SetDirty(material);
+            return material;
+        }
+
+        private static Color Hex(string hex) => ColorUtility.TryParseHtmlString("#" + hex, out var color) ? color : Color.magenta;
+
+        private static Transform Part(GameObject root, string path)
+        {
+            var part = root.transform.Find(path);
+            if (part == null) Debug.LogError($"[Sports Mayhem] '{root.name}' model has no '{path}'.");
+            return part;
+        }
+
         private static CharacterRig LoadRig(string path)
         {
             var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(path);
@@ -283,52 +299,12 @@ namespace SportsMayhem.EditorTools
         {
             if (!overwrite && File.Exists(path)) return;
             var instance = build();
+            if (instance == null) return;
             PrefabUtility.SaveAsPrefabAsset(instance, path);
             Object.DestroyImmediate(instance);
         }
 
-        private static Material Mat(string category, string materialName, Color color)
-        {
-            var path = $"Assets/Materials/{category}/{materialName}.mat";
-            var material = AssetDatabase.LoadAssetAtPath<Material>(path);
-            if (material == null)
-            {
-                material = new Material(LitShader()) { name = materialName };
-                material.color = color;
-                AssetDatabase.CreateAsset(material, path);
-            }
-            else
-            {
-                material.color = color;
-                EditorUtility.SetDirty(material);
-            }
-            return material;
-        }
-
         private static Shader LitShader() => Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
-
-        private static Transform Empty(string objectName, Transform parent, Vector3 localPosition)
-        {
-            var t = new GameObject(objectName).transform;
-            t.SetParent(parent, false);
-            t.localPosition = localPosition;
-            return t;
-        }
-
-        private static Transform Shape(PrimitiveType type, string objectName, Transform parent, Vector3 localPosition, Vector3 localScale,
-            Material material, Quaternion? localRotation = null)
-        {
-            var go = GameObject.CreatePrimitive(type);
-            go.name = objectName;
-            Object.DestroyImmediate(go.GetComponent<Collider>());
-            var t = go.transform;
-            t.SetParent(parent, false);
-            t.localPosition = localPosition;
-            t.localRotation = localRotation ?? Quaternion.identity;
-            t.localScale = localScale;
-            go.GetComponent<Renderer>().sharedMaterial = material;
-            return t;
-        }
 
         private static void EnsureFolder(string path)
         {

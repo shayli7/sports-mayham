@@ -490,18 +490,21 @@ namespace SportsMayhem.Boxing
             _root.localRotation = Quaternion.Euler(-_downAmount * 70f + _headKick.z * 60f, 0f, wobble + _headKick.x * -80f);
 
             // Arms (if the model has them) reach from the shoulders to the gloves.
-            PlaceArm(-1f, _leftGlove.localPosition, _rig.leftUpperArm, _rig.leftForearm);
-            PlaceArm(+1f, _rightGlove.localPosition, _rig.rightUpperArm, _rig.rightForearm);
+            PlaceArm(-1f, _leftGlove, _rig.leftUpperArm, _rig.leftForearm);
+            PlaceArm(+1f, _rightGlove, _rig.rightUpperArm, _rig.rightForearm);
         }
 
-        private void PlaceArm(float side, Vector3 glove, Transform upperArm, Transform forearm)
+        private void PlaceArm(float side, Transform glove, Transform upperArm, Transform forearm)
         {
-            if (upperArm == null && forearm == null) return;
             var shoulder = _rig.ShoulderPosition(side, Quaternion.identity);
             var pole = shoulder + new Vector3(side * 0.25f, -0.3f, -0.1f);
-            var elbow = Avatar.TwoBoneIK.Solve(shoulder, glove, _rig.upperArmLength, _rig.forearmLength, pole, out var reached);
+            var elbow = Avatar.TwoBoneIK.Solve(shoulder, glove.localPosition, _rig.upperArmLength, _rig.forearmLength, pole, out var reached);
             _rig.PlaceLimb(upperArm, shoulder, elbow);
             _rig.PlaceLimb(forearm, elbow, reached);
+
+            // The glove points along the forearm, so the cuff and wrist line up with the arm.
+            var forearmDirection = reached - elbow;
+            if (forearmDirection.sqrMagnitude > 1e-6f) glove.localRotation = Quaternion.LookRotation(forearmDirection.normalized, Vector3.up);
         }
     }
 }
