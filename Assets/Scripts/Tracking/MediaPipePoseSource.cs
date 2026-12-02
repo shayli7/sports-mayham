@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Collections.Generic;
 using System.Diagnostics;
 using Mediapipe.Tasks.Vision.PoseLandmarker;
 using Mediapipe.Unity;
@@ -42,6 +43,9 @@ namespace SportsMayhem.Tracking
         [Tooltip("Requested camera resolution. Lower is faster; the model only needs about 256 px.")]
         [SerializeField] private Vector2Int requestedResolution = new Vector2Int(640, 480);
         [SerializeField] private int requestedFps = 30;
+        [Tooltip("Camera images that may be read back from the GPU at the same time. Reading takes several frames; " +
+                 "doing one at a time caps tracking FPS far below the camera's FPS.")]
+        [Range(1, 6)] [SerializeField] private int framesInFlight = 3;
 
         [Header("Detection")]
         [Range(0f, 1f)] [SerializeField] private float minPoseDetectionConfidence = 0.5f;
@@ -183,53 +187,71 @@ namespace SportsMayhem.Tracking
             yield return RunLoop();
         }
 
+        private struct InFlight
+        {
+            public TextureFrame frame;
+            public AsyncGPUReadbackRequest request;
+            public int rotation;
+            public float startTime;
+        }
+
+        private readonly Queue<InFlight> _inFlight = new Queue<InFlight>();
+        private bool _cameraUpdated; // a new camera image arrived and hasn't been picked up yet
+
+        /// <summary>
+        /// Pipeline: a new camera image starts a GPU read-back (several frames long); finished read-backs are
+        /// handed to the model, oldest first. Several read-backs run at once so the delay doesn't limit the FPS.
+        /// </summary>
         private IEnumerator RunLoop()
         {
-            AsyncGPUReadbackRequest request = default;
-            var waitForReadback = new WaitUntil(() => request.done);
-            var waitForEndOfFrame = new WaitForEndOfFrame();
             var processingOptions = new Mediapipe.Tasks.Vision.Core.ImageProcessingOptions(rotationDegrees: 0);
 
             while (_landmarker != null)
             {
-                if (_webCam == null || !_webCam.isPlaying || !_webCam.didUpdateThisFrame)
+                // 1. Start reading the newest camera image (never an old one: skipping ahead keeps latency low).
+                if (_cameraUpdated && _webCam != null && _webCam.isPlaying && _inFlight.Count < framesInFlight &&
+                    _framePool.TryGetTextureFrame(out var textureFrame))
                 {
-                    yield return null;
-                    continue;
+                    _cameraUpdated = false;
+
+                    // Always mirror the image (selfie view) so it matches what the player sees.
+                    var rotation = (RotationAngle)_webCam.videoRotationAngle;
+                    var flips = ImageTransformationOptions.Build(true, _webCam.videoVerticallyMirrored, rotation);
+                    _inFlight.Enqueue(new InFlight
+                    {
+                        frame = textureFrame,
+                        request = textureFrame.ReadTextureAsync(_webCam, flips.flipHorizontally, flips.flipVertically),
+                        rotation = (int)rotation,
+                        startTime = Time.realtimeSinceStartup,
+                    });
                 }
 
-                if (!_framePool.TryGetTextureFrame(out var textureFrame))
+                // 2. Give finished read-backs to the model, in order.
+                while (_inFlight.Count > 0 && _inFlight.Peek().request.done && _landmarker != null)
                 {
-                    yield return waitForEndOfFrame;
-                    continue;
+                    var item = _inFlight.Dequeue();
+                    _readbackMs = Mathf.Lerp(_readbackMs, (Time.realtimeSinceStartup - item.startTime) * 1000f, 0.1f);
+
+                    if (item.request.hasError)
+                    {
+                        item.frame.Release();
+                        continue;
+                    }
+
+                    var image = item.frame.BuildCPUImage();
+                    item.frame.Release();
+
+                    // MediaPipe requires strictly increasing timestamps.
+                    var timestamp = _clock.ElapsedMilliseconds;
+                    if (timestamp <= _lastTimestampMs) timestamp = _lastTimestampMs + 1;
+                    _lastTimestampMs = timestamp;
+
+                    _submittedRotation = item.rotation;
+                    _landmarker.DetectAsync(image, timestamp, processingOptions);
+                    _submitted++;
                 }
 
-                // Always mirror the image (selfie view) so it matches what the player sees.
-                var rotation = (RotationAngle)_webCam.videoRotationAngle;
-                var flips = ImageTransformationOptions.Build(true, _webCam.videoVerticallyMirrored, rotation);
-
-                var readbackStart = Time.realtimeSinceStartup;
-                request = textureFrame.ReadTextureAsync(_webCam, flips.flipHorizontally, flips.flipVertically);
-                yield return waitForReadback;
-                _readbackMs = Mathf.Lerp(_readbackMs, (Time.realtimeSinceStartup - readbackStart) * 1000f, 0.1f);
-
-                if (request.hasError || _landmarker == null)
-                {
-                    textureFrame.Release();
-                    continue;
-                }
-
-                var image = textureFrame.BuildCPUImage();
-                textureFrame.Release();
-
-                // MediaPipe requires strictly increasing timestamps.
-                var timestamp = _clock.ElapsedMilliseconds;
-                if (timestamp <= _lastTimestampMs) timestamp = _lastTimestampMs + 1;
-                _lastTimestampMs = timestamp;
-
-                _submittedRotation = (int)rotation;
-                _landmarker.DetectAsync(image, timestamp, processingOptions);
-                _submitted++;
+                yield return null;
             }
         }
 
@@ -268,7 +290,11 @@ namespace SportsMayhem.Tracking
 
         private void UpdateStats()
         {
-            if (_webCam != null && _webCam.didUpdateThisFrame) _cameraFrames++;
+            if (_webCam != null && _webCam.didUpdateThisFrame)
+            {
+                _cameraFrames++;
+                _cameraUpdated = true;
+            }
 
             _statsTimer += Time.unscaledDeltaTime;
             if (_statsTimer < 1f) return;
@@ -427,6 +453,7 @@ namespace SportsMayhem.Tracking
         {
             var landmarker = _landmarker;
             _landmarker = null; // stops RunLoop
+            _inFlight.Clear();
             landmarker?.Close();
 
             _framePool?.Dispose();
