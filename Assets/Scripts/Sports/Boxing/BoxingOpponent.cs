@@ -51,6 +51,14 @@ namespace SportsMayhem.Boxing
         [SerializeField] private Tuning normal = new Tuning();
         [SerializeField] private Tuning hard = new Tuning { windUp = 0.6f, thinkTime = new Vector2(0.8f, 1.6f), attackChance = 0.7f, recoverTime = 0.6f, damage = 13f };
 
+        [Header("Damage taken from the player's punches")]
+        [Tooltip("Damage of the weakest punch that still counts.")]
+        [SerializeField] private float minPunchDamage = 2f;
+        [Tooltip("Damage approached by the strongest punches (diminishing returns, never quite reached).")]
+        [SerializeField] private float maxPunchDamage = 12f;
+        [SerializeField] private float hookMultiplier = 1.15f;
+        [SerializeField] private float uppercutMultiplier = 1.3f;
+
         [Header("Look")]
         [Tooltip("The opponent's model. Used when this object has no CharacterRig child already.")]
         [SerializeField] private CharacterRig characterPrefab;
@@ -135,8 +143,9 @@ namespace SportsMayhem.Boxing
                     return new HitResult(HitOutcome.None, 0f);
             }
 
-            var baseDamage = punch.type == PunchType.Straight ? 7f : punch.type == PunchType.Hook ? 9f : 11f;
-            var damage = baseDamage * punch.power;
+            // Damage from the punch's force (power already has diminishing returns), times the punch type.
+            var typeMultiplier = punch.type == PunchType.Straight ? 1f : punch.type == PunchType.Hook ? hookMultiplier : uppercutMultiplier;
+            var damage = Mathf.Lerp(minPunchDamage, maxPunchDamage, punch.power) * typeMultiplier;
 
             HitResult result;
             if (CurrentState == State.Guarding && punch.target == PunchTarget.Head)

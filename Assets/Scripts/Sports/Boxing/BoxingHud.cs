@@ -50,9 +50,9 @@ namespace SportsMayhem.Boxing
             switch (result.outcome)
             {
                 case HitOutcome.Blocked: Add("BLOCKED", Color.gray, x, 0.42f); break;
-                case HitOutcome.Hit: Add($"{punch.Name.ToUpper()}  {result.damage:F0}", Color.white, x, 0.38f); break;
-                case HitOutcome.Counter: Add($"COUNTER!  {result.damage:F0}", new Color(1f, 0.85f, 0.2f), x, 0.34f); break;
-                case HitOutcome.Interrupt: Add($"INTERRUPTED!  {result.damage:F0}", new Color(0.4f, 1f, 0.5f), x, 0.34f); break;
+                case HitOutcome.Hit: Add($"{punch.Name.ToUpper()}  {result.damage:F0}  ({punch.force:F0} N)", Color.white, x, 0.38f); break;
+                case HitOutcome.Counter: Add($"COUNTER!  {result.damage:F0}  ({punch.force:F0} N)", new Color(1f, 0.85f, 0.2f), x, 0.34f); break;
+                case HitOutcome.Interrupt: Add($"INTERRUPTED!  {result.damage:F0}  ({punch.force:F0} N)", new Color(0.4f, 1f, 0.5f), x, 0.34f); break;
             }
         }
 
