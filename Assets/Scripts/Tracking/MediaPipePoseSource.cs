@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
+using SportsMayhem.Calibration;
 using Mediapipe.Tasks.Vision.PoseLandmarker;
 using Mediapipe.Unity;
 using Mediapipe.Unity.CoordinateSystem;
@@ -68,6 +69,9 @@ namespace SportsMayhem.Tracking
 
         [Header("Debug")]
         [SerializeField] private bool showCameraPreview = true;
+        [Tooltip("Draw the tracked joints on the camera preview (shoulders, elbows, wrists, hand) with a readout, to check " +
+                 "that the dots line up with your real body and to see why the 'too far left/right' check fires.")]
+        [SerializeField] private bool showPoseOverlay = true;
 
         public WebCamTexture CameraTexture => _webCam;
         public override string Status => _status;
@@ -609,6 +613,116 @@ namespace SportsMayhem.Tracking
             GUIUtility.RotateAroundPivot(_webCam.videoRotationAngle, rect.center);
             GUI.DrawTextureWithTexCoords(rect, _webCam, texCoords);
             GUI.matrix = previous;
+
+            if (showPoseOverlay) DrawPoseOverlay(rect);
+        }
+
+        private static readonly PoseJoint[] OverlayJoints =
+        {
+            PoseJoint.LeftShoulder, PoseJoint.RightShoulder, PoseJoint.LeftElbow, PoseJoint.RightElbow,
+            PoseJoint.LeftWrist, PoseJoint.RightWrist,
+        };
+
+        private static readonly PoseJoint[] LeftFingers = { PoseJoint.LeftWrist, PoseJoint.LeftPinky, PoseJoint.LeftIndex, PoseJoint.LeftThumb };
+        private static readonly PoseJoint[] RightFingers = { PoseJoint.RightWrist, PoseJoint.RightPinky, PoseJoint.RightIndex, PoseJoint.RightThumb };
+
+        private float _overlayLogTime;
+        private Texture2D _overlayWhite;
+        private GUIStyle _overlayLabel;
+
+        /// <summary>
+        /// Draws the latest tracked joints on the preview picture. The pose's screen coordinates are 0..1 across the
+        /// upright, mirrored picture (x right, y up), which is exactly what the preview shows. If the dots don't sit on
+        /// your body here, the mapping (mirror / rotation) is wrong; if they do, the problem is elsewhere.
+        /// </summary>
+        private void DrawPoseOverlay(Rect previewRect)
+        {
+            _overlayWhite ??= Texture2D.whiteTexture;
+            _overlayLabel ??= new GUIStyle(GUI.skin.label) { fontSize = 12, wordWrap = false };
+
+            // A 90/270 degree camera is shown rotated, so the picture's visible rectangle swaps width and height.
+            var rotated = _webCam.videoRotationAngle == 90 || _webCam.videoRotationAngle == 270;
+            var picture = rotated
+                ? new Rect(previewRect.center.x - previewRect.height * 0.5f, previewRect.center.y - previewRect.width * 0.5f, previewRect.height, previewRect.width)
+                : previewRect;
+
+            var pose = _frame;
+            var lines = new System.Text.StringBuilder();
+            lines.AppendLine($"rot {_webCam.videoRotationAngle}  vMirror {_webCam.videoVerticallyMirrored}  {_webCam.width}x{_webCam.height}");
+
+            if (!pose.hasPose)
+            {
+                lines.AppendLine("no pose");
+            }
+            else
+            {
+                foreach (var joint in OverlayJoints)
+                {
+                    if (pose.Visibility(joint) < 0.3f) continue;
+                    var left = PoseJoints.IsLeft(joint);
+                    var color = left ? new Color(0.25f, 0.55f, 1f) : new Color(1f, 0.3f, 0.3f);
+                    var size = joint == PoseJoint.LeftWrist || joint == PoseJoint.RightWrist ? 8f : 5f;
+                    OverlayDot(picture, pose.ScreenPoint(joint), color, size);
+                }
+                // Where the game puts the hand (average of wrist, pinky, index and thumb): white.
+                OverlayDot(picture, FingerAverage(pose, LeftFingers), Color.white, 4f);
+                OverlayDot(picture, FingerAverage(pose, RightFingers), Color.white, 4f);
+
+                var ls = pose.ScreenPoint(PoseJoint.LeftShoulder);
+                var rs = pose.ScreenPoint(PoseJoint.RightShoulder);
+                var lw = pose.ScreenPoint(PoseJoint.LeftWrist);
+                var rw = pose.ScreenPoint(PoseJoint.RightWrist);
+                lines.AppendLine($"shoulders x {ls.x:F2} / {rs.x:F2}   (edge < {BodyChecks.EdgeMargin:F2} or > {1f - BodyChecks.EdgeMargin:F2})");
+                lines.AppendLine($"wrists  L ({lw.x:F2},{lw.y:F2})  R ({rw.x:F2},{rw.y:F2})");
+
+                var minX = Mathf.Min(ls.x, rs.x);
+                var maxX = Mathf.Max(ls.x, rs.x);
+                if (minX < BodyChecks.EdgeMargin || maxX > 1f - BodyChecks.EdgeMargin)
+                {
+                    lines.AppendLine("SHOULDER AT EDGE -> 'too far left/right'");
+                    if (Time.unscaledTime - _overlayLogTime > 1f)
+                    {
+                        _overlayLogTime = Time.unscaledTime;
+                        Debug.Log($"[Tracking] shoulder at the picture edge: x {ls.x:F3} / {rs.x:F3}, rotation {_webCam.videoRotationAngle}, " +
+                                  $"vertically mirrored {_webCam.videoVerticallyMirrored}, camera {_webCam.width}x{_webCam.height}, " +
+                                  $"wrists L ({lw.x:F2},{lw.y:F2}) R ({rw.x:F2},{rw.y:F2})");
+                    }
+                }
+            }
+
+            var height = _overlayLabel.fontSize * 1.4f;
+            var y = previewRect.yMax + 4f;
+            foreach (var line in lines.ToString().Split('\n'))
+            {
+                if (line.Length == 0) continue;
+                GUI.Label(new Rect(previewRect.xMin - 260f, y, previewRect.width + 260f, height), line, _overlayLabel);
+                y += height;
+            }
+        }
+
+        private static Vector2 FingerAverage(PoseFrame pose, PoseJoint[] joints)
+        {
+            var sum = Vector2.zero;
+            var count = 0;
+            foreach (var joint in joints)
+            {
+                if (pose.Visibility(joint) < 0.3f) continue;
+                sum += pose.ScreenPoint(joint);
+                count++;
+            }
+            return count > 0 ? sum / count : new Vector2(-10f, -10f);
+        }
+
+        /// <summary>A dot at a pose screen position (0..1, y up) on the picture rectangle (GUI pixels, y down).</summary>
+        private void OverlayDot(Rect picture, Vector2 screen, Color color, float size)
+        {
+            if (screen.x < -1f) return; // off-screen marker for a missing point
+            var x = picture.x + screen.x * picture.width;
+            var y = picture.y + (1f - screen.y) * picture.height;
+            var previous = GUI.color;
+            GUI.color = color;
+            GUI.DrawTexture(new Rect(x - size * 0.5f, y - size * 0.5f, size, size), _overlayWhite);
+            GUI.color = previous;
         }
 
         private void OnDestroy()

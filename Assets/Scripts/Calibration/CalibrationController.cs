@@ -22,7 +22,8 @@ namespace SportsMayhem.Calibration
         [SerializeField] private LightMeter lightMeter;
         [Tooltip("Checks the player's face is in the picture. Found or added automatically when empty.")]
         [SerializeField] private PlayerPresence presence;
-        [Tooltip("When the player leaves the picture, the game stops, and once they are back they recalibrate before it continues.")]
+        [Tooltip("When the player leaves the picture during a match, the game stops, and once they are back they recalibrate before it continues. " +
+                 "Outside a match (e.g. while choosing the difficulty) leaving the picture does nothing.")]
         [SerializeField] private bool recalibrateAfterFaceLoss = true;
         [Tooltip("The 'make a T' step measures your arms and is only needed once. Later recalibrations (after leaving the picture, or the " +
                  "Recalibrate button) only ask you to get back in position, so play keeps flowing. Turn off to measure every time.")]
@@ -40,6 +41,9 @@ namespace SportsMayhem.Calibration
         [Range(0.2f, 0.9f)] [SerializeField] private float punchMaxRatio = 0.6f;
         [Tooltip("How long tracking must be lost before the game pauses (short glitches are ignored).")]
         [SerializeField] private float pauseAfter = 0.5f;
+        [Tooltip("Seconds from the moment the player's face leaves the picture until the game stops. This includes the face check's own " +
+                 "forgiveness (Grace Seconds on Player Presence), so the game stops this long after the face is really gone.")]
+        [SerializeField] private float faceLossGrace = 2.5f;
         [Tooltip("How long tracking must be good again before the game resumes.")]
         [SerializeField] private float resumeAfter = 1f;
 
@@ -58,6 +62,12 @@ namespace SportsMayhem.Calibration
         private FramingIssue PresenceIssue => presence != null ? presence.Issue : FramingIssue.None;
 
         private static bool IsFaceIssue(FramingIssue issue) => issue == FramingIssue.FaceNotFound || issue == FramingIssue.FaceCutOff;
+
+        /// <summary>
+        /// Whether a match is running. The game sets this: leaving the picture only stops the game and asks for a recalibration
+        /// while it is true (not while choosing the difficulty, for example). Games that never set it behave as if always in a match.
+        /// </summary>
+        public bool GameInProgress { get; set; } = true;
 
         /// <summary>True while the game is stopped because the player left the picture.</summary>
         public bool PausedForFace => IsPaused && _faceLost;
@@ -219,7 +229,8 @@ namespace SportsMayhem.Calibration
         {
             // During play only really dark light pauses the game; dim light is only a calibration matter.
             var issue = BodyChecks.CheckTracking(pose, limits, Light);
-            if (issue == FramingIssue.None) issue = PresenceIssue;
+            var inMatch = GameInProgress;
+            if (issue == FramingIssue.None && inMatch) issue = PresenceIssue; // the face only matters during a match
             CurrentIssue = issue;
             var faceIssue = IsFaceIssue(issue);
 
@@ -227,8 +238,12 @@ namespace SportsMayhem.Calibration
             {
                 _goodTimer = 0f;
                 _issueTimer += dt;
-                // A lost face stops the game right away: PlayerPresence has already waited out short gaps.
-                if (!IsPaused && _issueTimer >= (faceIssue ? 0f : pauseAfter)) SetPaused(true);
+                // A lost face stops the game after the grace time. PlayerPresence has already waited out its own short
+                // forgiveness, which counts towards that time.
+                var pauseDelay = faceIssue
+                    ? Mathf.Max(0f, faceLossGrace - (presence != null ? presence.GraceSeconds : 0f))
+                    : pauseAfter;
+                if (!IsPaused && _issueTimer >= pauseDelay) SetPaused(true);
                 if (faceIssue && IsPaused) _faceLost = true;
             }
             else
@@ -239,7 +254,7 @@ namespace SportsMayhem.Calibration
                 else if (_goodTimer >= resumeAfter)
                 {
                     // Back in view. After leaving the picture the player has probably moved, so they recalibrate first.
-                    if (_faceLost && recalibrateAfterFaceLoss) BeginCalibration();
+                    if (_faceLost && recalibrateAfterFaceLoss && inMatch) BeginCalibration();
                     else SetPaused(false);
                     _faceLost = false;
                 }

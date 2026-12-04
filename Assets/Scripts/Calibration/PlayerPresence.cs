@@ -29,6 +29,9 @@ namespace SportsMayhem.Calibration
         [Tooltip("Seconds without a good face before the player counts as out of the picture (turning your head briefly is fine).")]
         [SerializeField] private float graceSeconds = 1f;
 
+        /// <summary>Seconds without a good face before the player counts as out of the picture.</summary>
+        public float GraceSeconds => graceSeconds;
+
         /// <summary>True when the face check is on and the face model is running. Otherwise nobody is ever "out of frame" by this check.</summary>
         public bool Active => requireFace && _source != null && _source.FaceDetectorRunning;
 

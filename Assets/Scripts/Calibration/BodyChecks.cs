@@ -98,6 +98,9 @@ namespace SportsMayhem.Calibration
             return FramingIssue.None;
         }
 
+        /// <summary>A shoulder this close to the picture's left or right edge (0..1) counts as "too far left/right".</summary>
+        public const float EdgeMargin = 0.02f;
+
         /// <summary>Lighter check used during play: is the head and both shoulders still trackable?</summary>
         public static FramingIssue CheckTracking(PoseFrame pose, Limits limits, LightLevel light)
         {
@@ -114,8 +117,8 @@ namespace SportsMayhem.Calibration
             // Shoulders cut off by the image edge.
             var left = pose.ScreenPoint(PoseJoint.LeftShoulder).x;
             var right = pose.ScreenPoint(PoseJoint.RightShoulder).x;
-            if (Mathf.Min(left, right) < 0.02f) return FramingIssue.TooFarLeft;
-            if (Mathf.Max(left, right) > 0.98f) return FramingIssue.TooFarRight;
+            if (Mathf.Min(left, right) < EdgeMargin) return FramingIssue.TooFarLeft;
+            if (Mathf.Max(left, right) > 1f - EdgeMargin) return FramingIssue.TooFarRight;
 
             return FramingIssue.None;
         }

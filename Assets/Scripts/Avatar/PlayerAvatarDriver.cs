@@ -54,6 +54,7 @@ namespace SportsMayhem.Avatar
         public Vector3 BodyOffset => _bodyOffset;
 
         private Vector3 _leftHand, _rightHand, _leftElbow, _rightElbow;
+        private Vector3 _leftBend, _rightBend; // last elbow bend directions (see TwoBoneIK.StableBend)
         private Quaternion _torsoRotation = Quaternion.identity;
         private Quaternion _headRotation = Quaternion.identity;
         private Vector3 _bodyOffset;
@@ -180,9 +181,9 @@ namespace SportsMayhem.Avatar
             var scale = rig.ArmLength / Mathf.Max(playerArm, 0.2f);
 
             UpdateArm(pose, hasPose, -1f, PoseJoint.LeftShoulder, PoseJoint.LeftElbow, PoseJoint.LeftWrist, PoseJoint.LeftIndex,
-                scale, blend, ref _leftHand, ref _leftElbow, ref _leftLostTime, rig.leftUpperArm, rig.leftForearm, rig.leftGlove);
+                scale, blend, ref _leftHand, ref _leftElbow, ref _leftBend, ref _leftLostTime, rig.leftUpperArm, rig.leftForearm, rig.leftGlove);
             UpdateArm(pose, hasPose, +1f, PoseJoint.RightShoulder, PoseJoint.RightElbow, PoseJoint.RightWrist, PoseJoint.RightIndex,
-                scale, blend, ref _rightHand, ref _rightElbow, ref _rightLostTime, rig.rightUpperArm, rig.rightForearm, rig.rightGlove);
+                scale, blend, ref _rightHand, ref _rightElbow, ref _rightBend, ref _rightLostTime, rig.rightUpperArm, rig.rightForearm, rig.rightGlove);
         }
 
         private Vector3 ComputeBodyOffset(PoseFrame pose)
@@ -238,7 +239,7 @@ namespace SportsMayhem.Avatar
 
         private void UpdateArm(PoseFrame pose, bool hasPose, float side,
             PoseJoint shoulderJoint, PoseJoint elbowJoint, PoseJoint wristJoint, PoseJoint indexJoint,
-            float scale, float blend, ref Vector3 hand, ref Vector3 elbowHint, ref float lostTime,
+            float scale, float blend, ref Vector3 hand, ref Vector3 elbowHint, ref Vector3 bendDirection, ref float lostTime,
             Transform upperArm, Transform forearm, Transform glove)
         {
             var rig = Character;
@@ -267,8 +268,10 @@ namespace SportsMayhem.Avatar
                 }
             }
 
-            // Bias the bend slightly down and outwards so elbows never flip inside the body.
-            var pole = elbowHint + new Vector3(side * 0.05f, -0.05f, 0f);
+            // Which way the elbow bows: the tracked elbow when the arm is clearly bent, a natural one (down, a little outward
+            // and back) when it is nearly straight, because there the tracked direction is noise. Smoothed so it can't flick.
+            var natural = new Vector3(side * 0.3f, -1f, -0.15f);
+            var pole = TwoBoneIK.StableBend(shoulder, hand, elbowHint, natural, rig.upperArmLength, ref bendDirection, Time.unscaledDeltaTime);
             var elbow = TwoBoneIK.Solve(shoulder, hand, rig.upperArmLength, rig.forearmLength, pole, out var reached);
 
             glove.localPosition = reached;
