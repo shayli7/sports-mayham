@@ -9,6 +9,7 @@ Every visible model in the game is a prefab:
 | `Assets/Prefabs/Props` | `PingPongBall`, `PaddlePlayer`, `PaddleOpponent`, `BounceMarker` |
 | `Assets/Materials/Characters`, `Environment`, `Props`, `Effects` | Their materials (`Effects/AvatarGhost` = see-through player) |
 | `Assets/Models/Characters`, `Environment` | FBX models: the defaults (`PlayerRobot`, `OpponentRobot`, `BoxingRing`, `Floor`) and your own |
+| `Assets/Textures/Environment` | Detail textures of the arena (fabric, concrete, tiles, grain), made by the Blender script |
 | `Blender/` | Blender sources of the default models, the script that builds them, and preview renders |
 
 The prefabs are created by **Sports Mayhem → Create … Scene** (only what's missing), or recreated with
@@ -21,10 +22,11 @@ The default models are built by a script, so they can be regenerated after a cha
 blender -b --factory-startup -P Blender/build_models.py
 ```
 
-This writes the FBX files into `Assets/Models`, the `.blend` files and previews into `Blender/`. Then run
-**Sports Mayhem → Rebuild Default Prefabs** in Unity. That copies each model into its prefab, adds the
-Character Rig to the robots, and creates the materials (colors and smoothness are set in `PrefabLibrary.cs`,
-keyed by the Blender material name).
+This writes the FBX files into `Assets/Models`, the textures into `Assets/Textures/Environment`, the `.blend`
+files and previews into `Blender/`. Then run **Sports Mayhem → Rebuild Default Prefabs** in Unity. That copies
+each model into its prefab, adds the Character Rig to the robots, adds a spot light to each stage lamp of the
+`BoxingRing` (on the `Lamp N Head` objects), and creates the materials (colors, smoothness and textures are set
+in `PrefabLibrary.cs`, keyed by the Blender material name).
 
 Movement lives in separate scripts, not in the models:
 - **Player:** the `Player` object's **Player Avatar Driver** moves the model to follow the camera tracking.

@@ -4,8 +4,8 @@ namespace SportsMayhem.EditorTools
 {
     /// <summary>
     /// Import settings for the default models made by Blender/build_models.py: plain static meshes
-    /// (no animation, cameras or lights) at their real size. Materials are replaced by
-    /// <see cref="PrefabLibrary"/> when it builds the prefabs.
+    /// (no animation, cameras or lights) at their real size, and their detail textures. Materials are
+    /// replaced by <see cref="PrefabLibrary"/> when it builds the prefabs.
     /// </summary>
     public sealed class DefaultModelImport : AssetPostprocessor
     {
@@ -25,6 +25,17 @@ namespace SportsMayhem.EditorTools
             importer.importBlendShapes = false;
             importer.addCollider = false;
             importer.importNormals = ModelImporterNormals.Import;
+        }
+
+        /// <summary>Detail textures made by build_models.py: "*_Normal.png" files are normal maps.</summary>
+        private void OnPreprocessTexture()
+        {
+            if (!assetPath.StartsWith("Assets/Textures/Environment/")) return;
+
+            var importer = (TextureImporter)assetImporter;
+            importer.wrapMode = UnityEngine.TextureWrapMode.Repeat;
+            importer.anisoLevel = 4;
+            if (assetPath.EndsWith("_Normal.png")) importer.textureType = TextureImporterType.NormalMap;
         }
     }
 }
