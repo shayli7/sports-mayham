@@ -152,6 +152,11 @@ namespace SportsMayhem.Boxing
             DrawBar(new Rect(24f, top, barW, barH), match.PlayerHealth / match.MaxHealth, new Color(0.3f, 0.7f, 1f), "YOU", false);
             DrawBar(new Rect(w - 24f - barW, top, barW, barH), match.OpponentHealth / match.MaxHealth, new Color(0.75f, 0.35f, 1f), "ROBO", true);
 
+            var stamina = match.Stamina;
+            var staminaColor = stamina.IsEmpty ? new Color(1f, 0.3f, 0.2f) : stamina.IsTired ? new Color(1f, 0.75f, 0.2f) : new Color(0.4f, 0.9f, 0.4f);
+            var staminaLabel = stamina.IsEmpty ? "STAMINA: EXHAUSTED (no damage)" : stamina.IsTired ? "STAMINA: TIRED (-20% damage)" : "STAMINA";
+            DrawBar(new Rect(24f, top + barH * 2.6f, barW * 0.7f, barH * 0.6f), stamina.Value, staminaColor, staminaLabel, false);
+
             var time = Mathf.Max(0f, match.RoundTimeLeft);
             Label(new Rect(w * 0.5f - 150f, top - barH * 0.4f, 300f, barH * 2f),
                 $"R{match.Round}/{match.Rounds}  {Mathf.FloorToInt(time / 60f)}:{Mathf.FloorToInt(time % 60f):00}", _medium, Color.white);

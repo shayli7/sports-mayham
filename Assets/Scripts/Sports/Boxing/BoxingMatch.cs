@@ -47,6 +47,9 @@ namespace SportsMayhem.Boxing
         [Tooltip("Seconds before impact during which a guard still counts (tracking can flicker at impact).")]
         [SerializeField] private float guardGraceWindow = 0.3f;
 
+        [Header("Stamina")]
+        [SerializeField] private PunchStamina stamina = new PunchStamina();
+
         public Phase CurrentPhase { get; private set; } = Phase.WaitingForCalibration;
         public Difficulty Difficulty { get; private set; } = Difficulty.Normal;
         public Result MatchResult { get; private set; }
@@ -61,6 +64,7 @@ namespace SportsMayhem.Boxing
         public bool PlayerIsDown { get; private set; }
         public BoxingOpponent Opponent => opponent;
         public DefenseDetector Defense => defense;
+        public PunchStamina Stamina => stamina;
         public BoxingStats Stats { get; } = new BoxingStats();
 
         public event Action<Punch, HitResult> PlayerPunchResolved;
@@ -101,6 +105,7 @@ namespace SportsMayhem.Boxing
 
                 case Phase.Fighting:
                     RoundTimeLeft -= dt;
+                    stamina.Tick(Time.time, dt);
                     if (RoundTimeLeft <= 0f) EndRound();
                     break;
 
@@ -124,6 +129,7 @@ namespace SportsMayhem.Boxing
             PlayerHealth = OpponentHealth = maxHealth;
             Round = 1;
             Stats.Reset();
+            stamina.Reset();
             MatchResult = Result.None;
             StartCountdown();
         }
@@ -139,6 +145,7 @@ namespace SportsMayhem.Boxing
             CurrentPhase = Phase.Countdown;
             PhaseTimeLeft = countdownSeconds;
             RoundTimeLeft = roundSeconds;
+            stamina.Reset(); // fresh arms every round
             opponent.SetFighting(false);
         }
 
@@ -155,6 +162,8 @@ namespace SportsMayhem.Boxing
         {
             if (!AcceptingInput) return;
             Stats.punchesThrown++;
+            var staminaMultiplier = stamina.DamageMultiplier; // judged before this punch spends its share
+            stamina.SpendPunch(Time.time);
 
             // The glove must actually reach the opponent; the hitbox it reached decides head or body.
             if (contact != null)
@@ -176,6 +185,7 @@ namespace SportsMayhem.Boxing
                 case HitOutcome.Hit:
                 case HitOutcome.Interrupt: Stats.punchesLanded++; break;
             }
+            if (staminaMultiplier < 1f) result = new HitResult(result.outcome, result.damage * staminaMultiplier);
             Stats.damageDealt += result.damage;
             OpponentHealth = Mathf.Max(0f, OpponentHealth - result.damage);
             PlayerPunchResolved?.Invoke(punch, result);
