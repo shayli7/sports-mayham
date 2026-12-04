@@ -102,8 +102,10 @@ namespace SportsMayhem.Gestures
             public Vector2 bentElbowRange = new Vector2(55f, 130f);
             [Tooltip("Meters the hand may move outward (away from the body center) before it counts as a swipe.")]
             public float maxOutward = 0.12f;
-            [Tooltip("Meters the hand may move downward before it counts as a chop.")]
+            [Tooltip("Meters the hand may move downward before it counts as a chop (unless the arm also reaches forward: a body shot).")]
             public float maxDownward = 0.15f;
+            [Tooltip("0..1 (see ArmReach). An arm reaching at least this far towards the camera counts as extended, even if the screen shows little movement.")]
+            public float minReachForStraight = 0.3f;
 
             [Header("Force (F = m * a)")]
             [Tooltip("kg. Effective mass of the arm plus glove (about 5% of body weight plus the glove).")]
@@ -311,7 +313,8 @@ namespace SportsMayhem.Gestures
                 reason = $"moved outward {-inward:F2} m";
                 return false;
             }
-            if (-up > settings.maxDownward && -up > Mathf.Abs(inward))
+            // A body shot also moves down, but the arm reaches forward; a chop does not. So only reject downward movement without extension.
+            if (-up > settings.maxDownward && -up > Mathf.Abs(inward) && !ArmExtended(state, end3D, endElbow, forward))
             {
                 reason = $"moved downward {-up:F2} m";
                 return false;
@@ -371,7 +374,8 @@ namespace SportsMayhem.Gestures
             var extensionGain = (end3D.magnitude - state.start3D.magnitude) / Mathf.Max(armLength, 0.2f);
             var elbowOpened = !float.IsNaN(endElbow) && !float.IsNaN(state.startElbow) &&
                               endElbow - state.startElbow >= settings.straightElbowOpening;
-            return elbowOpened || extensionGain >= settings.minExtensionGain || forward >= settings.minTravel;
+            return elbowOpened || extensionGain >= settings.minExtensionGain || forward >= settings.minTravel ||
+                   state.peakReach >= settings.minReachForStraight;
         }
 
         /// <summary>Screen position converted to meters using the player's shoulder width as the ruler.</summary>

@@ -39,7 +39,11 @@ namespace SportsMayhem.Calibration
         /// The player's face has been found recently. Also true while the check isn't active or hasn't produced a first result yet
         /// (the face detector needs a moment to start; that is not the same as the player being gone).
         /// </summary>
-        public bool InFrame => !Active || !_hasResult || Time.unscaledTime - _lastGood <= graceSeconds;
+        public bool InFrame => !Active || !_hasResult ||
+    (_lastVerdict == FaceVerdict.CutOff
+        ? _cutOffSince < 0f || Time.unscaledTime - _cutOffSince <= graceSeconds
+        : _lastVerdict == FaceVerdict.Good ||
+          Time.unscaledTime - _lastGood <= graceSeconds);
 
         /// <summary>Why the player is out of the picture, or None while they are in it.</summary>
         public FramingIssue Issue
@@ -55,8 +59,10 @@ namespace SportsMayhem.Calibration
         public bool HasFaceBox { get; private set; }
         public Rect FaceBox { get; private set; }
         public FaceVerdict LastVerdict => _lastVerdict;
+        public float SecondsOffFrame=0f;
 
         private MediaPipePoseSource _source;
+        private float _cutOffSince = -1f;
         private float _lastGood = float.NegativeInfinity;
         private FaceVerdict _lastVerdict = FaceVerdict.NoFace;
         private int _seenResult;      // FaceResultId starts at 0 and counts up with every result
@@ -89,6 +95,16 @@ namespace SportsMayhem.Calibration
             var nose = hasNose ? pose.ScreenPoint(PoseJoint.Nose) : Vector2.zero;
 
             _lastVerdict = PresenceRules.Evaluate(_faces, count, hasNose, nose, minFaceWidth, edgeMargin, maxNoseDistance, out var chosen);
+          if (_lastVerdict == FaceVerdict.CutOff)
+        {
+        if (_cutOffSince < 0f)
+        _cutOffSince = Time.unscaledTime;
+        }
+        else
+        {
+    _cutOffSince = -1f;
+        }
+          
             HasFaceBox = chosen >= 0;
             if (chosen >= 0)
             {

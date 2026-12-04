@@ -84,26 +84,41 @@ namespace SportsMayhem.EditorTools
             ["OpponentRobot_Eye"] = new("Characters", "FFC24A", 0.6f, "FFB020", 2f),
             ["OpponentRobot_Glow"] = new("Characters", "E0101E", 0.6f, "E0101E", 2f),
 
-            // Environment: greybox ("skeleton") arena.
-            ["Skeleton_Light"] = new("Environment", "C8CACF", 0.3f),
-            ["Skeleton_Mid"] = new("Environment", "8A8D94", 0.25f),
-            ["Skeleton_Dark"] = new("Environment", "45474D", 0.2f),
-            ["Skeleton_Floor"] = new("Environment", "2C2D31", 0.1f),
+            // Environment: red and blue arena (ring canvas red; ropes red, blue, red), metal truss, stage lamps.
+            // Detail textures (Assets/Textures/Environment) are made by build_models.py; tiling = repeats per meter.
+            ["Arena_Canvas"] = new("Environment", "D01F2E", 0.2f, baseMap: "Fabric_Albedo", normalMap: "Fabric_Normal", tiling: 2f, bumpScale: 0.6f),
+            ["Arena_Red"] = new("Environment", "D01F2E", 0.55f, normalMap: "Grain_Normal", tiling: 2f, bumpScale: 0.15f),
+            ["Arena_Blue"] = new("Environment", "1F4FCF", 0.55f, normalMap: "Grain_Normal", tiling: 2f, bumpScale: 0.15f),
+            ["Arena_White"] = new("Environment", "EEF0F4", 0.6f),
+            ["Arena_Ground"] = new("Environment", "121A33", 0.55f, baseMap: "Tiles_Albedo", normalMap: "Tiles_Normal", tiling: 0.5f),
+            ["Arena_Concrete"] = new("Environment", "4A505E", 0.15f, baseMap: "Concrete_Albedo", normalMap: "Concrete_Normal", tiling: 0.5f),
+            ["Arena_Truss"] = new("Environment", "B8BCC4", 0.7f, metallic: 0.85f),
+            ["Arena_LampBody"] = new("Environment", "1A1B1F", 0.5f),
+            ["Arena_LampLens"] = new("Environment", "FFF1D6", 0.8f, "FFF1D6", 4f),
+            ["Arena_Dark"] = new("Environment", "2A2C31", 0.45f),
             ["Floor"] = new("Environment", "5A5C66", 0.15f),
         };
 
+        private const string TextureFolder = "Assets/Textures/Environment";
+
         private readonly struct MaterialSpec
         {
-            public readonly string Category, Color, Emission;
-            public readonly float Smoothness, EmissionIntensity;
+            public readonly string Category, Color, Emission, BaseMap, NormalMap;
+            public readonly float Smoothness, EmissionIntensity, Metallic, Tiling, BumpScale;
 
-            public MaterialSpec(string category, string color, float smoothness, string emission = null, float emissionIntensity = 0f)
+            public MaterialSpec(string category, string color, float smoothness, string emission = null, float emissionIntensity = 0f,
+                float metallic = 0f, string baseMap = null, string normalMap = null, float tiling = 1f, float bumpScale = 1f)
             {
                 Category = category;
                 Color = color;
                 Smoothness = smoothness;
                 Emission = emission;
                 EmissionIntensity = emissionIntensity;
+                Metallic = metallic;
+                BaseMap = baseMap;
+                NormalMap = normalMap;
+                Tiling = tiling;
+                BumpScale = bumpScale;
             }
         }
 
@@ -150,12 +165,16 @@ namespace SportsMayhem.EditorTools
                 {
                     if (File.Exists(model)) AssetDatabase.ImportAsset(model, ImportAssetOptions.ForceUpdate);
                 }
+                if (AssetDatabase.IsValidFolder(TextureFolder))
+                {
+                    AssetDatabase.ImportAsset(TextureFolder, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ImportRecursive);
+                }
             }
 
             GetOrCreateGhostMaterial(overwrite);
             SavePrefab(PlayerRobotPath, overwrite, () => BuildCharacter(PlayerRobotModel, "PlayerRobot", 0.5f, 0.34f, 0.34f));
             SavePrefab(OpponentRobotPath, overwrite, () => BuildCharacter(OpponentRobotModel, "OpponentRobot", 0.54f, 0.3f, 0.3f));
-            SavePrefab(BoxingRingPath, overwrite, () => BuildEnvironment(BoxingRingModel, "BoxingRing"));
+            SavePrefab(BoxingRingPath, overwrite, BuildBoxingRing);
             SavePrefab(FloorPath, overwrite, () => BuildEnvironment(FloorModel, "Floor"));
             SavePrefab(TableTennisTablePath, overwrite, BuildTableTennisTable);
             SavePrefab(PingPongBallPath, overwrite, BuildPingPongBall);
@@ -197,6 +216,46 @@ namespace SportsMayhem.EditorTools
         // ---------- Environment ----------
 
         private static GameObject BuildEnvironment(string modelPath, string objectName) => InstantiateModel(modelPath, objectName);
+
+        /// <summary>
+        /// The ring model plus a spot light in each stage lamp. Each "Lamp N Head" in the model is aimed at
+        /// the ring along its +Z; the light sits just in front of the lens (LENS_Z in build_models.py).
+        /// </summary>
+        private static GameObject BuildBoxingRing()
+        {
+            var root = InstantiateModel(BoxingRingModel, "BoxingRing");
+            if (root == null) return null;
+
+            var lamps = 0;
+            foreach (var part in root.GetComponentsInChildren<Transform>(true))
+            {
+                if (!part.name.StartsWith("Lamp ") || !part.name.EndsWith(" Head")) continue;
+                var spot = new GameObject("Spot Light");
+                spot.transform.SetParent(part, false);
+                spot.transform.localPosition = new Vector3(0f, 0f, 0.15f);
+                var light = spot.AddComponent<Light>();
+                light.type = LightType.Spot;
+                light.color = new Color(1f, 0.94f, 0.84f);
+                light.intensity = 20f;
+                light.range = 15f;
+                light.spotAngle = 60f;
+                light.innerSpotAngle = 30f;
+                light.shadows = LightShadows.Soft;
+                lamps++;
+            }
+            if (lamps == 0) Debug.LogWarning($"[Sports Mayhem] {BoxingRingModel}: no 'Lamp N Head' objects, so no spot lights.");
+
+            // The lights sit inside the lamps: keep the truss and lamps from shadowing them.
+            var truss = root.transform.Find("Light Truss");
+            if (truss != null)
+            {
+                foreach (var renderer in truss.GetComponentsInChildren<Renderer>(true))
+                {
+                    renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                }
+            }
+            return root;
+        }
 
         // ---------- Table tennis ----------
 
@@ -377,7 +436,15 @@ namespace SportsMayhem.EditorTools
 
             material.color = Hex(spec.Color);
             material.SetFloat("_Smoothness", spec.Smoothness);
-            material.SetFloat("_Metallic", 0f);
+            material.SetFloat("_Metallic", spec.Metallic);
+            var tiling = new Vector2(spec.Tiling, spec.Tiling);
+            material.SetTexture("_BaseMap", LoadTexture(spec.BaseMap));
+            material.SetTextureScale("_BaseMap", tiling);
+            var normalMap = LoadTexture(spec.NormalMap);
+            material.SetTexture("_BumpMap", normalMap);
+            material.SetFloat("_BumpScale", spec.BumpScale);
+            if (normalMap != null) material.EnableKeyword("_NORMALMAP");
+            else material.DisableKeyword("_NORMALMAP");
             if (spec.Emission != null)
             {
                 material.EnableKeyword("_EMISSION");
@@ -396,6 +463,15 @@ namespace SportsMayhem.EditorTools
             if (created) AssetDatabase.CreateAsset(material, path);
             else EditorUtility.SetDirty(material);
             return material;
+        }
+
+        private static Texture2D LoadTexture(string textureName)
+        {
+            if (textureName == null) return null;
+            var path = $"{TextureFolder}/{textureName}.png";
+            var texture = AssetDatabase.LoadAssetAtPath<Texture2D>(path);
+            if (texture == null) Debug.LogWarning($"[Sports Mayhem] Missing texture {path}. Run Blender/build_models.py to create it.");
+            return texture;
         }
 
         private static Color Hex(string hex) => ColorUtility.TryParseHtmlString("#" + hex, out var color) ? color : Color.magenta;

@@ -6,6 +6,15 @@ EditorBuildSettings:
   serializedVersion: 2
   m_Scenes:
   - enabled: 1
+    path: Assets/Scenes/Boxing.unity
+    guid: 4061f0532a6b35d428d2a08926a7e9a3
+  - enabled: 1
+    path: Assets/Scenes/TableTennis.unity
+    guid: e18e834a14edd964b8c69c5ebbf8dcd5
+  - enabled: 1
+    path: Assets/Scenes/TrackingTest.unity
+    guid: 72863d5fa32edab418432669f36b0816
+  - enabled: 1
     path: Assets/Scenes/SampleScene.unity
     guid: 99c9720ab356a0642a771bea13969a05
   m_configObjects:

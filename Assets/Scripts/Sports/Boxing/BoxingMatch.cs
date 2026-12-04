@@ -22,6 +22,8 @@ namespace SportsMayhem.Boxing
         [SerializeField] private CalibrationController calibration;
         [SerializeField] private PunchDetector punches;
         [SerializeField] private DefenseDetector defense;
+        [Tooltip("Tells whether the player is winding for a punch (an unblocked hit then stuns).")]
+        [SerializeField] private WindupDetector windup;
         [SerializeField] private BoxingOpponent opponent;
         [SerializeField] private BlockResolver blocks;
         [Tooltip("Checks that the punch's glove actually reached the opponent's head or body hitbox.")]
@@ -40,12 +42,23 @@ namespace SportsMayhem.Boxing
         [Tooltip("Health both boxers recover between rounds.")]
         [SerializeField] private float healthBetweenRounds = 20f;
         [Header("Blocking")]
-        [Tooltip("Fraction of damage that gets through a clean block (guarding glove in the punch's path).")]
-        [Range(0f, 1f)] [SerializeField] private float cleanBlockLeak = 0.05f;
-        [Tooltip("Fraction of damage that gets through when guarding but no glove is in the punch's path.")]
-        [Range(0f, 1f)] [SerializeField] private float partialBlockLeak = 0.5f;
+        [Tooltip("Fraction of damage a perfect block stops (guarding glove in the punch's path).")]
+        [Range(0f, 1f)] [SerializeField] private float perfectBlockReduction = 0.9f;
+        [Tooltip("Fraction of damage a partial block stops (guarding, but no glove in the punch's path).")]
+        [Range(0f, 1f)] [SerializeField] private float partialBlockReduction = 0.7f;
+        [Tooltip("Seconds the player is stunned (no punching, blocking or dodging) when a block breaks.")]
+        [SerializeField] private float blockBreakStun = 0.5f;
+        [Tooltip("Seconds the player is stunned when an attack lands (not blocked or dodged) while a hand is winding for a punch.")]
+        [SerializeField] private float windupHitStun = 1.25f;
+        [Tooltip("Seconds of tracking lag allowed when checking whether a hand was winding at impact.")]
+        [SerializeField] private float windupGraceWindow = 0.1f;
+        [SerializeField] private BlockDurability leftBlock = new BlockDurability();
+        [SerializeField] private BlockDurability rightBlock = new BlockDurability();
         [Tooltip("Seconds before impact during which a guard still counts (tracking can flicker at impact).")]
         [SerializeField] private float guardGraceWindow = 0.3f;
+
+        [Header("Stamina")]
+        [SerializeField] private PunchStamina stamina = new PunchStamina();
 
         public Phase CurrentPhase { get; private set; } = Phase.WaitingForCalibration;
         public Difficulty Difficulty { get; private set; } = Difficulty.Normal;
@@ -61,14 +74,32 @@ namespace SportsMayhem.Boxing
         public bool PlayerIsDown { get; private set; }
         public BoxingOpponent Opponent => opponent;
         public DefenseDetector Defense => defense;
+        public PunchStamina Stamina => stamina;
+        public BlockDurability BlockOf(Hand hand) => hand == Hand.Left ? leftBlock : rightBlock;
+        public bool PlayerStunned => Time.time < _stunnedUntil;
+        public float StunTimeLeft => Mathf.Max(0f, _stunnedUntil - Time.time);
         public BoxingStats Stats { get; } = new BoxingStats();
 
         public event Action<Punch, HitResult> PlayerPunchResolved;
         public event Action<OpponentAttack, DefenseOutcome, float> OpponentAttackResolved;
+        public event Action<Hand> BlockBroken;
+        public event Action<float> PlayerStunnedFor;
+        public event Action PlayerCaughtWinding; // seconds
         public event Action<bool> Knockdown; // true = opponent went down
         public event Action RoundStarted;
         public event Action RoundEnded;
         public event Action MatchEnded;
+
+        private float _stunnedUntil = float.NegativeInfinity;
+
+        /// <summary>Stuns the player: no punches, no blocks, no dodges until it ends. A longer stun is never shortened.</summary>
+        public void StunPlayer(float seconds)
+        {
+            var until = Time.time + seconds;
+            if (until <= _stunnedUntil) return;
+            _stunnedUntil = until;
+            PlayerStunnedFor?.Invoke(seconds);
+        }
 
         private void OnEnable()
         {
@@ -108,6 +139,9 @@ namespace SportsMayhem.Boxing
 
                 case Phase.Fighting:
                     RoundTimeLeft -= dt;
+                    stamina.Tick(Time.time, dt);
+                    leftBlock.Tick(Time.time, dt);
+                    rightBlock.Tick(Time.time, dt);
                     if (RoundTimeLeft <= 0f) EndRound();
                     break;
 
@@ -131,6 +165,10 @@ namespace SportsMayhem.Boxing
             PlayerHealth = OpponentHealth = maxHealth;
             Round = 1;
             Stats.Reset();
+            stamina.Reset();
+            leftBlock.Reset();
+            rightBlock.Reset();
+            _stunnedUntil = float.NegativeInfinity;
             MatchResult = Result.None;
             StartCountdown();
         }
@@ -146,6 +184,9 @@ namespace SportsMayhem.Boxing
             CurrentPhase = Phase.Countdown;
             PhaseTimeLeft = countdownSeconds;
             RoundTimeLeft = roundSeconds;
+            stamina.Reset(); // fresh arms every round
+            leftBlock.Reset();
+            rightBlock.Reset();
             opponent.SetFighting(false);
         }
 
@@ -160,8 +201,10 @@ namespace SportsMayhem.Boxing
 
         private void HandlePunch(Punch punch)
         {
-            if (!AcceptingInput) return;
+            if (!AcceptingInput || PlayerStunned) return;
             Stats.punchesThrown++;
+            var staminaMultiplier = stamina.DamageMultiplier; // judged before this punch spends its share
+            stamina.SpendPunch(Time.time);
 
             // The glove must actually reach the opponent; the hitbox it reached decides head or body.
             if (contact != null)
@@ -183,6 +226,7 @@ namespace SportsMayhem.Boxing
                 case HitOutcome.Hit:
                 case HitOutcome.Interrupt: Stats.punchesLanded++; break;
             }
+            if (staminaMultiplier < 1f) result = new HitResult(result.outcome, result.damage * staminaMultiplier);
             Stats.damageDealt += result.damage;
             OpponentHealth = Mathf.Max(0f, OpponentHealth - result.damage);
             PlayerPunchResolved?.Invoke(punch, result);
@@ -195,34 +239,59 @@ namespace SportsMayhem.Boxing
             if (!AcceptingInput) return;
 
             DefenseOutcome outcome;
-            if (defense.DodgedWithin(defense.DodgeGrace))
+            var stunned = PlayerStunned;
+            var rawDamage = damage;
+            var blockingHand = Hand.Left;
+            var blockerFound = !stunned && TryPickBlockingHand(out blockingHand);
+            if (stunned)
+            {
+                outcome = DefenseOutcome.Hit;
+                Stats.timesHit++;
+            }
+            else if (defense.DodgedWithin(defense.DodgeGrace))
             {
                 outcome = DefenseOutcome.Dodged;
                 damage = 0f;
                 Stats.dodges++;
             }
-            else if (defense.GuardedWithin(Hand.Left, guardGraceWindow) || defense.GuardedWithin(Hand.Right, guardGraceWindow))
+            else if (blockerFound)
             {
-                var leftGuard = defense.GuardedWithin(Hand.Left, guardGraceWindow);
-                var rightGuard = defense.GuardedWithin(Hand.Right, guardGraceWindow);
-                if (blocks == null || blocks.IsCleanBlock(leftGuard, rightGuard))
+                var durability = BlockOf(blockingHand);
+                var perfect = blocks == null || blocks.HandInPath(blockingHand);
+                // A worn block (past half durability) is 25% less effective.
+                var reduction = (perfect ? perfectBlockReduction : partialBlockReduction) * durability.WornEffectiveness;
+                damage = rawDamage * (1f - reduction);
+                if (perfect)
                 {
                     outcome = DefenseOutcome.Blocked;
-                    damage *= cleanBlockLeak;
                     Stats.blocks++;
                     opponent.Deflect();
                 }
                 else
                 {
                     outcome = DefenseOutcome.PartialBlock;
-                    damage *= partialBlockLeak;
                     Stats.partialBlocks++;
+                }
+
+                // The block soaks up the attack's full strength; when it runs out it breaks and the player is stunned.
+                if (durability.Absorb(rawDamage, Time.time))
+                {
+                    BlockBroken?.Invoke(blockingHand);
+                    StunPlayer(blockBreakStun);
                 }
             }
             else
             {
                 outcome = DefenseOutcome.Hit;
                 Stats.timesHit++;
+            }
+
+            // Caught mid-punch: an unblocked hit on a winding hand stuns (the punch is cancelled).
+            if (outcome == DefenseOutcome.Hit && !stunned && windup != null && windup.AnyWindingWithin(windupGraceWindow))
+            {
+                Debug.Log($"[Windup] Hit while winding: stunned {windupHitStun:F2} s");
+                PlayerCaughtWinding?.Invoke();
+                StunPlayer(windupHitStun);
             }
 
             Stats.damageTaken += damage;
@@ -232,6 +301,34 @@ namespace SportsMayhem.Boxing
             OpponentAttackResolved?.Invoke(attack, outcome, damage);
 
             if (PlayerHealth <= 0f) StartKnockdown(opponentDown: false);
+        }
+
+        /// <summary>
+        /// Which guarding hand takes the hit: not a broken one; prefer the glove in the attack's path, then the sturdier block.
+        /// </summary>
+        private bool TryPickBlockingHand(out Hand hand)
+        {
+            var left = !leftBlock.IsBroken && defense.GuardedWithin(Hand.Left, guardGraceWindow);
+            var right = !rightBlock.IsBroken && defense.GuardedWithin(Hand.Right, guardGraceWindow);
+            hand = Hand.Left;
+            if (!left && !right) return false;
+            if (left != right)
+            {
+                hand = left ? Hand.Left : Hand.Right;
+                return true;
+            }
+            if (blocks != null)
+            {
+                var leftPath = blocks.HandInPath(Hand.Left);
+                var rightPath = blocks.HandInPath(Hand.Right);
+                if (leftPath != rightPath)
+                {
+                    hand = leftPath ? Hand.Left : Hand.Right;
+                    return true;
+                }
+            }
+            hand = leftBlock.Fraction >= rightBlock.Fraction ? Hand.Left : Hand.Right;
+            return true;
         }
 
         private void StartKnockdown(bool opponentDown)

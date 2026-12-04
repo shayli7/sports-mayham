@@ -51,6 +51,8 @@ namespace SportsMayhem.Boxing
         [SerializeField] private Tuning hard = new Tuning { windUp = 0.6f, thinkTime = new Vector2(0.8f, 1.6f), attackChance = 0.7f, recoverTime = 0.6f, damage = 13f };
 
         [Header("Damage taken from the player's punches")]
+        [Tooltip("Seconds the opponent is stunned when a hit interrupts its wind-up (it is open to counters meanwhile).")]
+        [SerializeField] private float interruptStun = 1.25f;
         [Tooltip("Damage of the weakest punch that still counts.")]
         [SerializeField] private float minPunchDamage = 2f;
         [Tooltip("Damage approached by the strongest punches (diminishing returns, never quite reached).")]
@@ -62,7 +64,7 @@ namespace SportsMayhem.Boxing
         [Tooltip("Head hitbox size in meters (X/Y across, Z front-to-back).")]
         [SerializeField] private Vector3 headHitbox = new Vector3(0.4f, 0.4f, 0.4f);
         [Tooltip("Body hitbox size in meters.")]
-        [SerializeField] private Vector3 bodyHitbox = new Vector3(0.6f, 0.55f, 0.4f);
+        [SerializeField] private Vector3 bodyHitbox = new Vector3(0.6f, 0.7f, 0.4f);
         [Tooltip("Meters both hitboxes extend towards the player, because depth from one camera is unreliable " +
                  "(a straight punch often looks shorter than it is).")]
         [SerializeField] private float hitboxReachTowardsPlayer = 0.9f;
@@ -194,7 +196,7 @@ namespace SportsMayhem.Boxing
 
             if (result.outcome == HitOutcome.Interrupt)
             {
-                Enter(State.Recovering, _tuning.recoverTime); // attack cancelled
+                Enter(State.Staggered, interruptStun); // attack cancelled, opponent stunned
             }
 
             // Several clean hits in a row stagger the opponent; afterwards it guards more (punishes spamming).

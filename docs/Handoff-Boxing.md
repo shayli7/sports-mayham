@@ -11,6 +11,19 @@ FPS from dim light; all of those were fixed). It has **not** been tested on a ph
 compile-checked against hand-written stand-ins for the Unity and MediaPipe APIs, and the pure maths was tested separately.
 Treat every number below as a first guess to tune.
 
+## Latest changes: stamina, block durability, wind-up stun
+Three mechanics were added after the first playable. **Not compiled or run in Unity yet**; the numbers are guesses. Regenerate the scene (**Create Boxing Scene**) to get the new `Windup Detector`.
+
+| Mechanic | Files | Rules |
+|---|---|---|
+| Punch stamina | `Sports/Boxing/PunchStamina` (plain class, owned by `BoxingMatch`) | Each punch costs 5% of the meter after a pause, up to 16% when thrown right after the previous one (gap <= 0.35 s; >= 1.5 s = cheapest). At or below 50% damage is -20%; at 0 punches deal no damage. Recovery starts 1.5 s after the last punch and speeds up with rest. Refilled each round. HUD bar under the health bar. |
+| Block durability | `Sports/Boxing/BlockDurability` (one per hand), `BlockResolver.HandInPath` | Perfect block stops 90%, partial 70% (was 95% / 50%). Each hand's block absorbs 40 damage, then breaks: stun 0.5 s. Below half durability the block is 25% less effective. Recovers like stamina; a broken block works again at 25%. Refilled each round. HUD bars L/R BLOCK. |
+| Wind-up stun | `Gestures/WindupDetector`, `BoxingMatch`, `BoxingOpponent` | Player: an unblocked, undodged opponent hit while a hand is winding (pulling back or speeding up) stuns 1.25 s. Opponent: a punch landing during its wind-up stuns it 1.25 s (state Staggered, counters x1.5). |
+
+Shared **stun**: `BoxingMatch.StunPlayer(seconds)` (longest stun wins; no punching, blocking or dodging; "STUNNED!" banner). Details of each mechanic are in "The mechanics in detail".
+Renamed Inspector fields on `Boxing Match`: `Clean Block Leak` / `Partial Block Leak` became `Perfect Block Reduction` / `Partial Block Reduction`, so regenerate the scene or re-enter values.
+`BlockResolver.IsCleanBlock` is now unused. Open questions: do the stamina costs stop spamming without making punching feel bad; do hand raises or arm swings falsely count as winding (use `Log Changes` on `Windup Detector`).
+
 ## Run it
 1. `git pull`, open the project in Unity 6 (6000.0.78f1), URP, Android build target.
 2. Menu **Sports Mayhem → Create Boxing Scene** (creates `Assets/Scenes/Boxing.unity` and the prefabs it needs; scenes are generated, not committed).
@@ -23,7 +36,7 @@ Treat every number below as a first guess to tune.
 - 3 rounds x 60 s, 6 s break (+20 health each). Health 100 each. Health 0 = knockdown (3.5 s, get up with 45 health). **3 knockdowns = KO.**
   After round 3: points decision (knockdowns first, then damage dealt).
 - Player moves: punches (jab/cross = straight, hooks, uppercuts, head or body), **guard** (both hands up at the face), **dodge** (step aside or duck).
-- The opponent **telegraphs** every attack (wind-up with a glowing glove and a "!" for 0.6 to 1.1 s), then strikes, then stays open for a **counter** (x1.5 damage). Hitting during the wind-up interrupts it (x1.2).
+- The opponent **telegraphs** every attack (wind-up with a glowing glove and a "!" for 0.6 to 1.1 s), then strikes, then stays open for a **counter** (x1.5 damage). Hitting during the wind-up interrupts it (x1.2) and stuns it 1.25 s.
 - Several clean hits in a row stagger the opponent; it guards more when punched repeatedly.
 
 ## Architecture (data flows one way)
@@ -41,17 +54,19 @@ Key files (`Assets/Scripts/`):
 |---|---|
 | Tracking | `Tracking/MediaPipePoseSource` (camera, pose model, face model, pipelined read-back), `PoseTracker`, `PoseFilter`, `PoseFrame`, `PoseRecorder`, `PlaybackPoseSource`, `PoseDebugView` |
 | Calibration | `Calibration/CalibrationController` (flow + pause), `BodyChecks`, `PlayerCalibration`, `LightMeter`, `PlayerPresence`, `PresenceRules` |
-| Gestures | `Gestures/PunchDetector`, `DefenseDetector` |
+| Gestures | `Gestures/PunchDetector`, `DefenseDetector`, `WindupDetector` |
 | Character | `Avatar/CharacterRig` (prefab contract), `PlayerAvatarDriver` (tracking -> character, IK in `TwoBoneIK`) |
 | Boxing | `Sports/Boxing/BoxingMatch`, `BoxingOpponent`, `PunchContact`, `BlockResolver`, `BlockDebugView`, `BoxingHud`, `BoxingFeel` |
 | Shared | `Core/SportCamera`, `Difficulty`, `ProceduralAudio` (all sounds are generated in code) |
 | Editor | `Editor/TrackingSceneBuilder` (scene menus), `PrefabLibrary` (default prefabs), `DefaultModelImport` |
 
 ## The mechanics in detail
+**Stamina** (`PunchStamina`): see "Latest changes" above; tune it in `Boxing Match` -> Stamina.
+
 **Punches** (`PunchDetector`). A hand movement is a punch candidate when the wrist (relative to its shoulder) exceeds 1.4 m/s moving away
 from the shoulder, and ends below 0.7 m/s. Speed is the larger of the 3D speed and the on-screen speed (depth from one camera is unreliable).
 It is accepted only if it also looks like a punch: **straight** = elbow opens 20 degrees or the hand moves 20% of arm length away; **hook / uppercut** =
-elbow stays between 55 and 130 degrees, hand moving inward / upward; outward sweeps (> 0.12 m) and downward chops (> 0.15 m) are rejected.
+elbow stays between 55 and 130 degrees, hand moving inward / upward; outward sweeps (> 0.12 m) are rejected, and so are downward chops (> 0.15 m) unless the arm also extends forward (elbow opening, extension, or `Min Reach For Straight`), so body shots are not chops.
 Rejected movements are logged with the reason (`[Punch] ... not a punch (...)`).
 
 **Force and damage.** Newton's second law: velocity = rate of change of the wrist's position relative to the shoulder; acceleration = (top speed - speed
@@ -72,11 +87,20 @@ It is measured against the baseline, not against the calibration position, becau
 | Situation | Result |
 |---|---|
 | Dodging (now or in the last 0.25 s) | no damage |
-| Guarding (last 0.3 s) **and** a guarding glove was in the attack's path (glove hitbox 0.3 x 0.3 x 0.7 m, deeper along the punch) | clean block: 5% damage, the opponent's glove bounces back |
-| Guarding, but no glove in the path | partial block: 50% |
-| Otherwise | hit: full damage |
+| Guarding (last 0.3 s) **and** a guarding glove was in the attack's path (glove hitbox 0.3 x 0.3 x 0.7 m, deeper along the punch) | perfect block: stops 90%, the opponent's glove bounces back |
+| Guarding, but no glove in the path | partial block: stops 70% |
+| Otherwise (or stunned) | hit: full damage |
+
+**Block durability** (`BlockDurability`, one per hand, owned by `BoxingMatch`). Each block absorbs 40 damage (the attack's full strength) before it breaks. Past half durability the block is 25% less effective.
+A broken block stops working and the player is **stunned 0.5 s** (no punching, blocking or dodging; `BoxingMatch.StunPlayer`). Durability climbs back after 1.5 s without absorbing a hit, faster the longer the rest; a broken block works again at 25%.
+Refilled each round. With both hands guarding, the glove in the path takes the hit, then the sturdier block.
 
 The opponent's attack path is one function (`BoxingOpponent.StrikePointLocal`) shared by the animation and the block check.
+
+**Wind-up stun** (`WindupDetector`, `BoxingMatch`). A hand is "winding" when, relative to its shoulder, it pulls back (> 0.6 m/s toward the shoulder or backward) or speeds up (> 8 m/s^2 at >= 0.5 m/s);
+it keeps winding through the swing and 0.2 s after (max 0.9 s). A guarding hand never winds. If an opponent attack lands as an unblocked, undodged **hit** while a hand is winding (0.1 s tracking-lag grace),
+the player is stunned **1.25 s** (same stun as a broken block: no punching, blocking or dodging). The opponent is stunned the same 1.25 s (`Interrupt Stun`, state Staggered, so counters x1.5) when a punch hits during its wind-up.
+Guess-level thresholds: raising the guard or arm swings can look like a pull-back, so tune with `Log Changes` on `Windup Detector`.
 
 **Opponent AI** (`BoxingOpponent`). States: Idle, Guarding, WindUp, Striking, Recovering, Staggered, KnockedDown. Attacks: left hook, right hook, straight. Tunings:
 
@@ -95,7 +119,7 @@ The opponent's attack path is one function (`BoxingOpponent.StrikePointLocal`) s
 | Opponent hitbox size / reach, damage range, punch-type multipliers | `Opponent` -> `Boxing Opponent` |
 | Guard zone, hold time, dodge distances, stance follow time | `Defense Detector` |
 | Glove block hitbox size | `Block Resolver` |
-| Rounds, round length, health, knockdowns, block leak percentages, grace windows | `Boxing Match` |
+| Rounds, round length, health, knockdowns, block reduction percentages, stun time, block durability, stamina, grace windows | `Boxing Match` |
 | Smoothing (lag vs jitter) | `Pose Tracker` (`Min Cutoff`, `Beta`) |
 | Tracking speed (Lite model, resolution, frames in flight) | `Media Pipe Pose Source` |
 
@@ -111,7 +135,7 @@ The opponent's attack path is one function (`BoxingOpponent.StrikePointLocal`) s
 3. All thresholds are first guesses; use the logs above and recorded sessions to tune.
 4. A held side step stops counting as a dodge after about 2 s (the baseline catches up). That is intended, but check it feels right.
 5. The hit boxes are generous (0.9 m reach), so the arm-shape rules, not the hitboxes, filter out swipes. If short jabs feel too easy, shrink `Hitbox Reach Towards Player`.
-6. No stamina system (an idea from the plan; would stop spamming). The AI only varies attack type and timing.
+6. Player stamina exists (`PunchStamina`: drains faster the quicker you punch, -20% damage below half, 0 damage at empty, recovers after 1.5 s of rest); the AI has none and only varies attack type and timing.
 7. UI is IMGUI (placeholder quality). Sounds are generated placeholders. Replace both when art/audio exists.
 8. Face check: turning your head away for more than 1 s stops the game and asks the player to get back in position (see "Shared systems").
 
