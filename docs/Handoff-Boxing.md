@@ -66,7 +66,7 @@ Key files (`Assets/Scripts/`):
 **Punches** (`PunchDetector`). A hand movement is a punch candidate when the wrist (relative to its shoulder) exceeds 1.4 m/s moving away
 from the shoulder, and ends below 0.7 m/s. Speed is the larger of the 3D speed and the on-screen speed (depth from one camera is unreliable).
 It is accepted only if it also looks like a punch: **straight** = elbow opens 20 degrees or the hand moves 20% of arm length away; **hook / uppercut** =
-elbow stays between 55 and 130 degrees, hand moving inward / upward; outward sweeps (> 0.12 m) and downward chops (> 0.15 m) are rejected.
+elbow stays between 55 and 130 degrees, hand moving inward / upward; outward sweeps (> 0.12 m) are rejected, and so are downward chops (> 0.15 m) unless the arm also extends forward (elbow opening, extension, or `Min Reach For Straight`), so body shots are not chops.
 Rejected movements are logged with the reason (`[Punch] ... not a punch (...)`).
 
 **Force and damage.** Newton's second law: velocity = rate of change of the wrist's position relative to the shoulder; acceleration = (top speed - speed

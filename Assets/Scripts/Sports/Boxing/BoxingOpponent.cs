@@ -64,7 +64,7 @@ namespace SportsMayhem.Boxing
         [Tooltip("Head hitbox size in meters (X/Y across, Z front-to-back).")]
         [SerializeField] private Vector3 headHitbox = new Vector3(0.4f, 0.4f, 0.4f);
         [Tooltip("Body hitbox size in meters.")]
-        [SerializeField] private Vector3 bodyHitbox = new Vector3(0.6f, 0.55f, 0.4f);
+        [SerializeField] private Vector3 bodyHitbox = new Vector3(0.6f, 0.7f, 0.4f);
         [Tooltip("Meters both hitboxes extend towards the player, because depth from one camera is unreliable " +
                  "(a straight punch often looks shorter than it is).")]
         [SerializeField] private float hitboxReachTowardsPlayer = 0.9f;
