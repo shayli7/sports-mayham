@@ -25,8 +25,10 @@ namespace SportsMayhem.Gestures
         public readonly float peakSpeed;
         /// <summary>Seconds from the start of the punch until it was recognized.</summary>
         public readonly float duration;
+        /// <summary>0..1, how far the arm reached towards the camera at its furthest (1 = fully extended). See ArmReach.</summary>
+        public readonly float reach;
 
-        public Punch(Hand hand, PunchType type, PunchTarget target, float power, float force, float acceleration, float peakSpeed, float duration)
+        public Punch(Hand hand, PunchType type, PunchTarget target, float power, float force, float acceleration, float peakSpeed, float duration, float reach = 1f)
         {
             this.hand = hand;
             this.type = type;
@@ -36,11 +38,12 @@ namespace SportsMayhem.Gestures
             this.acceleration = acceleration;
             this.peakSpeed = peakSpeed;
             this.duration = duration;
+            this.reach = reach;
         }
 
         /// <summary>The same punch aimed at a different target (e.g. decided by which hitbox the glove reached).</summary>
         public Punch WithTarget(PunchTarget newTarget) =>
-            new Punch(hand, type, newTarget, power, force, acceleration, peakSpeed, duration);
+            new Punch(hand, type, newTarget, power, force, acceleration, peakSpeed, duration, reach);
 
         /// <summary>Boxing name, assuming an orthodox stance (left hand leads).</summary>
         public string Name
@@ -143,6 +146,8 @@ namespace SportsMayhem.Gestures
             public float startSpeed;
             public float peakSpeed;
             public double peakTime;
+            public float peakReach;
+            public float previousReach;
             public double cooldownUntil;
 
             public HandState(Hand hand, PoseJoint shoulder, PoseJoint elbow, PoseJoint wrist)
@@ -187,6 +192,7 @@ namespace SportsMayhem.Gestures
             var elbowAngle = pose.IsVisible(state.elbow, 0.3f)
                 ? Vector3.Angle(pose[state.shoulder] - pose[state.elbow], pose[state.wrist] - pose[state.elbow])
                 : float.NaN;
+            var reach = state.hand == Hand.Left ? pose.leftReach : pose.rightReach;
 
             if (!state.hasPrevious || now - state.previousTime <= 0 || now - state.previousTime > 0.2)
             {
@@ -197,6 +203,7 @@ namespace SportsMayhem.Gestures
                 state.previousScreen = screen;
                 state.previousElbow = elbowAngle;
                 state.previousSpeed = 0f;
+                state.previousReach = reach;
                 return;
             }
 
@@ -220,6 +227,7 @@ namespace SportsMayhem.Gestures
                     state.startSpeed = state.previousSpeed; // speed just before the punch took off
                     state.peakSpeed = speed;
                     state.peakTime = now;
+                    state.peakReach = Mathf.Max(state.previousReach, reach);
                 }
             }
             else
@@ -230,6 +238,8 @@ namespace SportsMayhem.Gestures
                     state.peakTime = now;
                 }
             }
+
+            if (state.punching) state.peakReach = Mathf.Max(state.peakReach, reach);
 
             if (state.punching && !float.IsNaN(elbowAngle))
             {
@@ -247,6 +257,7 @@ namespace SportsMayhem.Gestures
             state.previousScreen = screen;
             state.previousElbow = elbowAngle;
             state.previousSpeed = speed;
+            state.previousReach = reach;
         }
 
         private void Finish(PoseFrame pose, HandState state, Vector3 end3D, Vector2 endScreen, float endElbow)
@@ -275,11 +286,11 @@ namespace SportsMayhem.Gestures
             var power = 1f - Mathf.Exp(-force / Mathf.Max(settings.forceScale, 1f));
             var duration = (float)(pose.time - state.startTime);
 
-            var punch = new Punch(state.hand, type, target, power, force, acceleration, state.peakSpeed, duration);
+            var punch = new Punch(state.hand, type, target, power, force, acceleration, state.peakSpeed, duration, state.peakReach);
             if (logPunches)
             {
                 Debug.Log($"[Punch] {punch.Name} to the {target}: {force:F0} N = {settings.armMass:F1} kg x {acceleration:F0} m/s² " +
-                          $"(peak {state.peakSpeed:F1} m/s in {accelerationTime * 1000f:F0} ms), power {power:F2}");
+                          $"(peak {state.peakSpeed:F1} m/s in {accelerationTime * 1000f:F0} ms), power {power:F2}, reach {state.peakReach:F2}");
             }
             PunchThrown?.Invoke(punch);
         }

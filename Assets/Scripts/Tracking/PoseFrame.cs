@@ -27,6 +27,12 @@ namespace SportsMayhem.Tracking
         /// <summary>Distance between the shoulders in meters (handy for scaling gestures to body size).</summary>
         public float shoulderWidth;
 
+        /// <summary>
+        /// 0..1, how far each arm reaches towards the camera (0 = hand level with the shoulder or behind it,
+        /// 1 = arm fully extended at the camera). Set by <see cref="ArmReach"/> after smoothing.
+        /// </summary>
+        public float leftReach, rightReach;
+
         public readonly Vector3[] position = new Vector3[JointCount];
         public readonly Vector2[] screen = new Vector2[JointCount];
         public readonly float[] visibility = new float[JointCount];
@@ -45,6 +51,8 @@ namespace SportsMayhem.Tracking
             time = other.time;
             hasPose = other.hasPose;
             shoulderWidth = other.shoulderWidth;
+            leftReach = other.leftReach;
+            rightReach = other.rightReach;
             Array.Copy(other.position, position, JointCount);
             Array.Copy(other.screen, screen, JointCount);
             Array.Copy(other.visibility, visibility, JointCount);
@@ -55,6 +63,7 @@ namespace SportsMayhem.Tracking
             time = atTime;
             hasPose = false;
             shoulderWidth = 0f;
+            leftReach = rightReach = 0f;
             Array.Clear(position, 0, JointCount);
             Array.Clear(screen, 0, JointCount);
             Array.Clear(visibility, 0, JointCount);
