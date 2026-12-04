@@ -202,7 +202,8 @@ namespace SportsMayhem.Boxing
             // Several clean hits in a row stagger the opponent; afterwards it guards more (punishes spamming).
             _recentHits++;
             _recentHitTimer = 1.5f;
-            _extraGuardChance = Mathf.Min(0.35f, _extraGuardChance + 0.07f);
+            // Sloppy punches (swipes) make it guard more, so spamming them gets blocked.
+            _extraGuardChance = Mathf.Min(0.35f, _extraGuardChance + 0.07f + (punch.quality < 0.6f ? 0.08f : 0f));
             if (_recentHits >= 3 && CurrentState != State.Staggered)
             {
                 _recentHits = 0;

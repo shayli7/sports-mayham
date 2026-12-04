@@ -197,7 +197,7 @@ namespace SportsMayhem.Boxing
             if (!AcceptingInput || PlayerStunned) return;
             Stats.punchesThrown++;
             var staminaMultiplier = stamina.DamageMultiplier; // judged before this punch spends its share
-            stamina.SpendPunch(Time.time);
+            stamina.SpendPunch(Time.time, punch.quality);
 
             // The glove must actually reach the opponent; the hitbox it reached decides head or body.
             if (contact != null)
@@ -219,7 +219,9 @@ namespace SportsMayhem.Boxing
                 case HitOutcome.Hit:
                 case HitOutcome.Interrupt: Stats.punchesLanded++; break;
             }
-            if (staminaMultiplier < 1f) result = new HitResult(result.outcome, result.damage * staminaMultiplier);
+            // Sloppy movements (swipes) hit weakly; tired arms hit weaker.
+            var damageMultiplier = staminaMultiplier * punch.quality;
+            if (damageMultiplier < 1f) result = new HitResult(result.outcome, result.damage * damageMultiplier);
             Stats.damageDealt += result.damage;
             OpponentHealth = Mathf.Max(0f, OpponentHealth - result.damage);
             PlayerPunchResolved?.Invoke(punch, result);

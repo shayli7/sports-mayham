@@ -67,6 +67,9 @@ Key files (`Assets/Scripts/`):
 from the shoulder, and ends below 0.7 m/s. Speed is the larger of the 3D speed and the on-screen speed (depth from one camera is unreliable).
 It is accepted only if it also looks like a punch: **straight** = elbow opens 20 degrees or the hand moves 20% of arm length away; **hook / uppercut** =
 elbow stays between 55 and 130 degrees, hand moving inward / upward; outward sweeps (> 0.12 m) are rejected, and so are downward chops (> 0.15 m) unless the arm also extends forward (elbow opening, extension, or `Min Reach For Straight`), so body shots are not chops.
+**Punch quality** (0..1, `Punch.quality`, logged as `quality`): how punch-like an accepted movement was. Shape (straights: elbow opening / extension / reach past their thresholds; hooks and uppercuts: elbow stays bent)
+times straightness (net travel / distance moved: <= 0.4 is a wave, >= 0.8 is clean). Quality maps to `Min Quality` (0.25) .. 1 and scales damage, so a swipe that slips through hits for about a quarter.
+Sloppy punches also cost up to 2x stamina (`Sloppy Cost Multiplier`) and make the opponent guard more (+0.08 extra guard chance per hit below quality 0.6). Reach towards the camera alone no longer passes a punch; it needs some elbow opening or extension too.
 Rejected movements are logged with the reason (`[Punch] ... not a punch (...)`).
 
 **Force and damage.** Newton's second law: velocity = rate of change of the wrist's position relative to the shoulder; acceleration = (top speed - speed

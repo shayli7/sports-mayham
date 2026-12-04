@@ -16,6 +16,8 @@ namespace SportsMayhem.Boxing
         [Range(0f, 1f)] public float minCost = 0.05f;
         [Tooltip("Stamina cost of a punch thrown right after the previous one.")]
         [Range(0f, 1f)] public float maxCost = 0.16f;
+        [Tooltip("Cost multiplier for the sloppiest punches (swipes): quality 0 costs this many times more, quality 1 costs normal.")]
+        public float sloppyCostMultiplier = 2f;
         [Tooltip("Gap between punches (s) at or below which the cost is the maximum.")]
         public float fastInterval = 0.35f;
         [Tooltip("Gap between punches (s) at or above which the cost is the minimum.")]
@@ -52,11 +54,12 @@ namespace SportsMayhem.Boxing
         }
 
         /// <summary>Call for every punch thrown (hit or miss). Spends stamina; the cost grows when punches come faster.</summary>
-        public void SpendPunch(float time)
+        public void SpendPunch(float time, float quality = 1f)
         {
             var gap = time - _lastPunchTime;
             var t = Mathf.InverseLerp(slowInterval, fastInterval, gap); // 0 = slow, 1 = fast
-            _value = Mathf.Max(0f, _value - Mathf.Lerp(minCost, maxCost, t));
+            var cost = Mathf.Lerp(minCost, maxCost, t) * Mathf.Lerp(sloppyCostMultiplier, 1f, Mathf.Clamp01(quality));
+            _value = Mathf.Max(0f, _value - cost);
             _lastPunchTime = time;
         }
 
