@@ -9,12 +9,13 @@ namespace SportsMayhem.Calibration
     ///
     /// 1. Framing: stand inside the guide box (distance, centering, lighting, hands visible).
     /// 2. T-pose: hold both arms out to measure arm and shoulder size.
-    /// 3. Playing: if the player leaves the frame, the game pauses (Time.timeScale = 0) until they return.
+    /// 3. Punch: reach one arm straight at the screen to measure how short a bone looks when it points at the camera.
+    /// 4. Playing: if the player leaves the frame, the game pauses (Time.timeScale = 0) until they return.
     /// </summary>
     [DefaultExecutionOrder(-50)]
     public sealed class CalibrationController : MonoBehaviour
     {
-        public enum State { Framing, TPose, Playing }
+        public enum State { Framing, TPose, Punch, Playing }
 
         [SerializeField] private PoseTracker tracker;
         [Tooltip("Skip calibration on start when this device already has a saved calibration.")]
@@ -24,6 +25,10 @@ namespace SportsMayhem.Calibration
         [Header("Timing (seconds)")]
         [SerializeField] private float framingHoldTime = 1.5f;
         [SerializeField] private float tPoseHoldTime = 1.2f;
+        [Tooltip("How long one arm must be held pointing at the screen.")]
+        [SerializeField] private float punchHoldTime = 0.8f;
+        [Tooltip("Both arm bones must look shorter than this fraction of their side-on length to count as pointing at the screen.")]
+        [Range(0.2f, 0.9f)] [SerializeField] private float punchMaxRatio = 0.6f;
         [Tooltip("How long tracking must be lost before the game pauses (short glitches are ignored).")]
         [SerializeField] private float pauseAfter = 0.5f;
         [Tooltip("How long tracking must be good again before the game resumes.")]
@@ -53,6 +58,11 @@ namespace SportsMayhem.Calibration
         private int _ratioSamples;
         private Vector2 _sumScreenCenter;
 
+        // Punch-step measurement: the T-pose result waits here until this step is done (or skipped).
+        private PlayerCalibration _pending;
+        private int _punchSamples;
+        private float _sumPunchUpper, _sumPunchFore;
+
         private Texture2D _white;
         private GUIStyle _titleStyle, _textStyle, _buttonStyle;
 
@@ -68,6 +78,7 @@ namespace SportsMayhem.Calibration
             SetPaused(false);
             CurrentState = State.Framing;
             _holdTimer = 0f;
+            _pending = null;
         }
 
         private void Update()
@@ -102,6 +113,20 @@ namespace SportsMayhem.Calibration
                     {
                         _holdTimer = 0f;
                         ResetSamples();
+                    }
+                    break;
+
+                case State.Punch:
+                    CurrentIssue = BodyChecks.CheckTracking(pose, limits, _brightness);
+                    if (CurrentIssue == FramingIssue.None && TryAddPunchSample(pose))
+                    {
+                        _holdTimer += dt;
+                        if (_holdTimer >= punchHoldTime) FinishPunchStep();
+                    }
+                    else
+                    {
+                        _holdTimer = 0f;
+                        ResetPunchSamples();
                     }
                     break;
 
@@ -186,10 +211,69 @@ namespace SportsMayhem.Calibration
                 calibration.upperArmScreenRatio = _sumUpperRatio / _ratioSamples;
                 calibration.forearmScreenRatio = _sumForeRatio / _ratioSamples;
             }
-            PlayerCalibration.Save(calibration);
+
+            // Not saved yet: the punch step adds how short a bone looks when it points at the camera.
+            _pending = calibration;
             Debug.Log($"[Calibration] shoulders {calibration.shoulderWidth:F2} m, upper arm {calibration.upperArmLength:F2} m, " +
                       $"forearm {calibration.forearmLength:F2} m, on-screen bone ratios {calibration.upperArmScreenRatio:F2}/{calibration.forearmScreenRatio:F2} ({_samples} samples)");
 
+            CurrentState = State.Punch;
+            _holdTimer = 0f;
+            ResetPunchSamples();
+        }
+
+        private void ResetPunchSamples()
+        {
+            _punchSamples = 0;
+            _sumPunchUpper = _sumPunchFore = 0f;
+        }
+
+        /// <summary>
+        /// True while one arm clearly points at the screen: both of its bones look much shorter than side-on.
+        /// A bent guard never counts, because its bones stay full length in the image.
+        /// </summary>
+        private bool TryAddPunchSample(PoseFrame pose)
+        {
+            var aspect = tracker.ImageAspect;
+            var found = false;
+            float bestUpper = 1f, bestFore = 1f;
+            foreach (var left in new[] { true, false })
+            {
+                if (!ArmReach.MeasureForeshortening(pose, aspect, _pending, left, out var upper, out var fore)) continue;
+                if (upper >= punchMaxRatio || fore >= punchMaxRatio) continue;
+                if (found && upper + fore >= bestUpper + bestFore) continue;
+                found = true;
+                bestUpper = upper;
+                bestFore = fore;
+            }
+
+            if (!found) return false;
+            _punchSamples++;
+            _sumPunchUpper += bestUpper;
+            _sumPunchFore += bestFore;
+            return true;
+        }
+
+        private void FinishPunchStep()
+        {
+            if (_pending == null || _punchSamples == 0) return;
+            _pending.upperArmTowardsRatio = Mathf.Clamp(_sumPunchUpper / _punchSamples, 0.05f, 0.5f);
+            _pending.forearmTowardsRatio = Mathf.Clamp(_sumPunchFore / _punchSamples, 0.05f, 0.5f);
+            _pending.hasReachCalibration = true;
+            PlayerCalibration.Save(_pending);
+            Debug.Log($"[Calibration] bones look {_pending.upperArmTowardsRatio:F2} / {_pending.forearmTowardsRatio:F2} of their length " +
+                      $"when pointing at the camera ({_punchSamples} samples)");
+
+            _pending = null;
+            EnterPlaying();
+            CalibrationCompleted?.Invoke();
+        }
+
+        /// <summary>Skip button on the punch step: keep the T-pose measurements and use default depth values.</summary>
+        private void SkipPunchStep()
+        {
+            if (_pending != null) PlayerCalibration.Save(_pending);
+            _pending = null;
             EnterPlaying();
             CalibrationCompleted?.Invoke();
         }
@@ -246,7 +330,7 @@ namespace SportsMayhem.Calibration
                 case State.Framing:
                     DrawGuideBox(CurrentIssue == FramingIssue.None ? Color.green : Color.white);
                     DrawBodyDots(tracker.Current);
-                    DrawPanel("Step 1 of 2: Get in position", BodyChecks.Describe(CurrentIssue), _holdTimer / framingHoldTime);
+                    DrawPanel("Step 1 of 3: Get in position", BodyChecks.Describe(CurrentIssue), _holdTimer / framingHoldTime);
                     DrawSkipButton();
                     break;
 
@@ -255,7 +339,16 @@ namespace SportsMayhem.Calibration
                     var hint = CurrentIssue != FramingIssue.None
                         ? BodyChecks.Describe(CurrentIssue)
                         : "Hold both arms straight out to the sides, at shoulder height";
-                    DrawPanel("Step 2 of 2: Make a T", hint, _holdTimer / tPoseHoldTime);
+                    DrawPanel("Step 2 of 3: Make a T", hint, _holdTimer / tPoseHoldTime);
+                    DrawSkipButton();
+                    break;
+
+                case State.Punch:
+                    DrawBodyDots(tracker.Current);
+                    var punchHint = CurrentIssue != FramingIssue.None
+                        ? BodyChecks.Describe(CurrentIssue)
+                        : "Reach one arm straight out at the screen and hold it there";
+                    DrawPanel("Step 3 of 3: Punch at the screen", punchHint, _holdTimer / punchHoldTime);
                     DrawSkipButton();
                     break;
 
@@ -305,6 +398,11 @@ namespace SportsMayhem.Calibration
         {
             var size = _buttonStyle.fontSize;
             var rect = new Rect(UnityEngine.Screen.width - size * 7f - 16f, UnityEngine.Screen.height - size * 2.2f - 16f, size * 7f, size * 2.2f);
+            if (CurrentState == State.Punch)
+            {
+                if (GUI.Button(rect, "Skip", _buttonStyle)) SkipPunchStep();
+                return;
+            }
             if (GUI.Button(rect, PlayerCalibration.Current.isCalibrated ? "Use saved" : "Skip", _buttonStyle)) EnterPlaying();
         }
 

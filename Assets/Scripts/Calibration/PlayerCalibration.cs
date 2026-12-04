@@ -34,6 +34,16 @@ namespace SportsMayhem.Calibration
         public float upperArmScreenRatio = 0.74f;
         public float forearmScreenRatio = 0.68f;
 
+        /// <summary>
+        /// How short each arm bone looks when it points straight at the camera, as a fraction of its side-on
+        /// length (measured in the "punch at the screen" step). Below this a bone counts as fully forward.
+        /// </summary>
+        public float upperArmTowardsRatio = 0.2f;
+        public float forearmTowardsRatio = 0.2f;
+
+        /// <summary>True when the towards-camera ratios were measured, false when they are the defaults.</summary>
+        public bool hasReachCalibration;
+
         public float ArmLength => upperArmLength + forearmLength;
 
         private static PlayerCalibration _current;

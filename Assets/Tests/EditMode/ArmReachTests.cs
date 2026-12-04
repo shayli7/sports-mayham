@@ -100,12 +100,54 @@ namespace SportsMayhem.Tests
             var previous = 2f;
             for (var looks = 0f; looks <= 1.5f; looks += 0.01f)
             {
-                var fraction = ArmReach.ForwardFraction(looks, 1f, settings);
+                var fraction = ArmReach.ForwardFraction(looks, 1f, 0.2f, settings);
                 Assert.LessOrEqual(fraction, previous + 1e-4f);
                 previous = fraction;
             }
-            Assert.AreEqual(0f, ArmReach.ForwardFraction(1f, 1f, settings), 1e-4f);
-            Assert.AreEqual(1f, ArmReach.ForwardFraction(0f, 1f, settings), 1e-4f);
+            Assert.AreEqual(0f, ArmReach.ForwardFraction(1f, 1f, 0.2f, settings), 1e-4f);
+            Assert.AreEqual(1f, ArmReach.ForwardFraction(0f, 1f, 0.2f, settings), 1e-4f);
+        }
+
+        [Test]
+        public void LargerMeasuredTowardsRatio_GivesMoreDepthForTheSameLook()
+        {
+            var settings = new ArmReach.Settings();
+            // A bone looks 40% of its side-on length. For a person whose bones never look shorter than 0.35
+            // that is nearly fully forward; for one whose bones can look as short as 0.1 it is only partly forward.
+            var nearlyForward = ArmReach.ForwardFraction(0.4f, 1f, 0.35f, settings);
+            var partlyForward = ArmReach.ForwardFraction(0.4f, 1f, 0.1f, settings);
+            Assert.Greater(nearlyForward, partlyForward);
+        }
+
+        [Test]
+        public void MissingTowardsRatio_FallsBackToTheDefault()
+        {
+            var settings = new ArmReach.Settings();
+            Assert.AreEqual(ArmReach.ForwardFraction(0.3f, 1f, ArmReach.DefaultTowardsRatio, settings),
+                ArmReach.ForwardFraction(0.3f, 1f, 0f, settings), 1e-5f);
+        }
+
+        [Test]
+        public void MeasureForeshortening_ArmAtCamera_IsShortOnBothBones()
+        {
+            var frame = Frame(0, new Vector2(-0.02f, 0.01f), new Vector2(-0.02f, 0.01f));
+            Assert.IsTrue(ArmReach.MeasureForeshortening(frame, Aspect, Calibration(), true, out var upper, out var fore));
+            Assert.Less(upper, 0.6f);
+            Assert.Less(fore, 0.6f);
+        }
+
+        [Test]
+        public void MeasureForeshortening_SideOnAndBentGuard_AreFullLength()
+        {
+            var sideOn = Frame(0, new Vector2(-Bone, 0f), new Vector2(-Bone, 0f));
+            Assert.IsTrue(ArmReach.MeasureForeshortening(sideOn, Aspect, Calibration(), true, out var upper, out var fore));
+            Assert.AreEqual(1f, upper, 0.05f);
+            Assert.AreEqual(1f, fore, 0.05f);
+
+            var guard = Frame(0, new Vector2(0f, -Bone), new Vector2(0f, Bone));
+            Assert.IsTrue(ArmReach.MeasureForeshortening(guard, Aspect, Calibration(), true, out upper, out fore));
+            Assert.AreEqual(1f, upper, 0.05f);
+            Assert.AreEqual(1f, fore, 0.05f);
         }
     }
 }
