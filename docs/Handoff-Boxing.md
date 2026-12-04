@@ -23,7 +23,7 @@ Treat every number below as a first guess to tune.
 - 3 rounds x 60 s, 6 s break (+20 health each). Health 100 each. Health 0 = knockdown (3.5 s, get up with 45 health). **3 knockdowns = KO.**
   After round 3: points decision (knockdowns first, then damage dealt).
 - Player moves: punches (jab/cross = straight, hooks, uppercuts, head or body), **guard** (both hands up at the face), **dodge** (step aside or duck).
-- The opponent **telegraphs** every attack (wind-up with a glowing glove and a "!" for 0.6 to 1.1 s), then strikes, then stays open for a **counter** (x1.5 damage). Hitting during the wind-up interrupts it (x1.2).
+- The opponent **telegraphs** every attack (wind-up with a glowing glove and a "!" for 0.6 to 1.1 s), then strikes, then stays open for a **counter** (x1.5 damage). Hitting during the wind-up interrupts it (x1.2) and stuns it 1.25 s.
 - Several clean hits in a row stagger the opponent; it guards more when punched repeatedly.
 
 ## Architecture (data flows one way)
@@ -82,6 +82,11 @@ Refilled each round. With both hands guarding, the glove in the path takes the h
 
 The opponent's attack path is one function (`BoxingOpponent.StrikePointLocal`) shared by the animation and the block check.
 
+**Wind-up stun** (`WindupDetector`, `BoxingMatch`). A hand is "winding" when, relative to its shoulder, it pulls back (> 0.6 m/s toward the shoulder or backward) or speeds up (> 8 m/s^2 at >= 0.5 m/s);
+it keeps winding through the swing and 0.2 s after (max 0.9 s). A guarding hand never winds. If an opponent attack lands as an unblocked, undodged **hit** while a hand is winding (0.1 s tracking-lag grace),
+the player is stunned **1.25 s** (same stun as a broken block: no punching, blocking or dodging). The opponent is stunned the same 1.25 s (`Interrupt Stun`, state Staggered, so counters x1.5) when a punch hits during its wind-up.
+Guess-level thresholds: raising the guard or arm swings can look like a pull-back, so tune with `Log Changes` on `Windup Detector`.
+
 **Opponent AI** (`BoxingOpponent`). States: Idle, Guarding, WindUp, Striking, Recovering, Staggered, KnockedDown. Attacks: left hook, right hook, straight. Tunings:
 
 | | wind-up | think time | attack chance | recover | damage |
@@ -115,7 +120,7 @@ The opponent's attack path is one function (`BoxingOpponent.StrikePointLocal`) s
 3. All thresholds are first guesses; use the logs above and recorded sessions to tune.
 4. A held side step stops counting as a dodge after about 2 s (the baseline catches up). That is intended, but check it feels right.
 5. The hit boxes are generous (0.9 m reach), so the arm-shape rules, not the hitboxes, filter out swipes. If short jabs feel too easy, shrink `Hitbox Reach Towards Player`.
-6. No stamina system (an idea from the plan; would stop spamming). The AI only varies attack type and timing.
+6. Player stamina exists (`PunchStamina`: drains faster the quicker you punch, -20% damage below half, 0 damage at empty, recovers after 1.5 s of rest); the AI has none and only varies attack type and timing.
 7. UI is IMGUI (placeholder quality). Sounds are generated placeholders. Replace both when art/audio exists.
 8. Face check: turning your head away for more than 1 s stops the game and asks the player to get back in position (see "Shared systems").
 

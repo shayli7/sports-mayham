@@ -52,6 +52,8 @@ namespace SportsMayhem.Boxing
 
         [Header("Damage taken from the player's punches")]
         [Tooltip("Damage of the weakest punch that still counts.")]
+        [Tooltip("Seconds the opponent is stunned when a hit interrupts its wind-up (it is open to counters meanwhile).")]
+        [SerializeField] private float interruptStun = 1.25f;
         [SerializeField] private float minPunchDamage = 2f;
         [Tooltip("Damage approached by the strongest punches (diminishing returns, never quite reached).")]
         [SerializeField] private float maxPunchDamage = 12f;
@@ -194,7 +196,7 @@ namespace SportsMayhem.Boxing
 
             if (result.outcome == HitOutcome.Interrupt)
             {
-                Enter(State.Recovering, _tuning.recoverTime); // attack cancelled
+                Enter(State.Staggered, interruptStun); // attack cancelled, opponent stunned
             }
 
             // Several clean hits in a row stagger the opponent; afterwards it guards more (punishes spamming).

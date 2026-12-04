@@ -36,6 +36,7 @@ namespace SportsMayhem.Boxing
             match.OpponentAttackResolved += OnAttack;
             match.Knockdown += OnKnockdown;
             match.BlockBroken += OnBlockBroken;
+            match.PlayerCaughtWinding += OnCaughtWinding;
         }
 
         private void OnDisable()
@@ -45,6 +46,7 @@ namespace SportsMayhem.Boxing
             match.OpponentAttackResolved -= OnAttack;
             match.Knockdown -= OnKnockdown;
             match.BlockBroken -= OnBlockBroken;
+            match.PlayerCaughtWinding -= OnCaughtWinding;
         }
 
         private void OnPunch(Punch punch, HitResult result)
@@ -70,6 +72,8 @@ namespace SportsMayhem.Boxing
                 case BoxingMatch.DefenseOutcome.Hit: Add($"OUCH  -{damage:F0}", new Color(1f, 0.3f, 0.3f), 0.5f, 0.6f); break;
             }
         }
+
+        private void OnCaughtWinding() => Add("CAUGHT MID-PUNCH!", new Color(1f, 0.3f, 0.3f), 0.5f, 0.55f);
 
         private void OnBlockBroken(Hand hand) =>
             Add((hand == Hand.Left ? "LEFT" : "RIGHT") + " BLOCK BROKEN!", new Color(1f, 0.3f, 0.3f), 0.5f, 0.45f);

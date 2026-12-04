@@ -89,6 +89,7 @@ namespace SportsMayhem.EditorTools
             var game = new GameObject("Boxing");
             var punches = game.AddComponent<PunchDetector>();
             var defense = game.AddComponent<DefenseDetector>();
+            var windup = game.AddComponent<WindupDetector>();
             var match = game.AddComponent<BoxingMatch>();
             var feel = game.AddComponent<BoxingFeel>();
             var hud = game.AddComponent<BoxingHud>();
@@ -97,7 +98,8 @@ namespace SportsMayhem.EditorTools
             var contact = game.AddComponent<PunchContact>();
             SetReferences(punches, ("tracker", tracker));
             SetReferences(defense, ("tracker", tracker));
-            SetReferences(match, ("calibration", calibration), ("punches", punches), ("defense", defense), ("opponent", opponent), ("blocks", blocks), ("contact", contact));
+            SetReferences(windup, ("tracker", tracker), ("defense", defense));
+            SetReferences(match, ("calibration", calibration), ("windup", windup), ("punches", punches), ("defense", defense), ("opponent", opponent), ("blocks", blocks), ("contact", contact));
             SetReferences(feel, ("match", match), ("calibration", calibration), ("boxingCamera", boxingCamera), ("player", avatar));
             SetReferences(blocks, ("opponent", opponent), ("player", avatar), ("defense", defense));
             SetReferences(contact, ("opponent", opponent), ("player", avatar));

@@ -22,6 +22,8 @@ namespace SportsMayhem.Boxing
         [SerializeField] private CalibrationController calibration;
         [SerializeField] private PunchDetector punches;
         [SerializeField] private DefenseDetector defense;
+        [Tooltip("Tells whether the player is winding for a punch (an unblocked hit then stuns).")]
+        [SerializeField] private WindupDetector windup;
         [SerializeField] private BoxingOpponent opponent;
         [SerializeField] private BlockResolver blocks;
         [Tooltip("Checks that the punch's glove actually reached the opponent's head or body hitbox.")]
@@ -46,6 +48,10 @@ namespace SportsMayhem.Boxing
         [Range(0f, 1f)] [SerializeField] private float partialBlockReduction = 0.7f;
         [Tooltip("Seconds the player is stunned (no punching, blocking or dodging) when a block breaks.")]
         [SerializeField] private float blockBreakStun = 0.5f;
+        [Tooltip("Seconds the player is stunned when an attack lands (not blocked or dodged) while a hand is winding for a punch.")]
+        [SerializeField] private float windupHitStun = 1.25f;
+        [Tooltip("Seconds of tracking lag allowed when checking whether a hand was winding at impact.")]
+        [SerializeField] private float windupGraceWindow = 0.1f;
         [SerializeField] private BlockDurability leftBlock = new BlockDurability();
         [SerializeField] private BlockDurability rightBlock = new BlockDurability();
         [Tooltip("Seconds before impact during which a guard still counts (tracking can flicker at impact).")]
@@ -77,7 +83,8 @@ namespace SportsMayhem.Boxing
         public event Action<Punch, HitResult> PlayerPunchResolved;
         public event Action<OpponentAttack, DefenseOutcome, float> OpponentAttackResolved;
         public event Action<Hand> BlockBroken;
-        public event Action<float> PlayerStunnedFor; // seconds
+        public event Action<float> PlayerStunnedFor;
+        public event Action PlayerCaughtWinding; // seconds
         public event Action<bool> Knockdown; // true = opponent went down
         public event Action RoundStarted;
         public event Action RoundEnded;
@@ -270,6 +277,14 @@ namespace SportsMayhem.Boxing
             {
                 outcome = DefenseOutcome.Hit;
                 Stats.timesHit++;
+            }
+
+            // Caught mid-punch: an unblocked hit on a winding hand stuns (the punch is cancelled).
+            if (outcome == DefenseOutcome.Hit && !stunned && windup != null && windup.AnyWindingWithin(windupGraceWindow))
+            {
+                Debug.Log($"[Windup] Hit while winding: stunned {windupHitStun:F2} s");
+                PlayerCaughtWinding?.Invoke();
+                StunPlayer(windupHitStun);
             }
 
             Stats.damageTaken += damage;
