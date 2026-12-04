@@ -51,9 +51,9 @@ namespace SportsMayhem.Boxing
         [SerializeField] private Tuning hard = new Tuning { windUp = 0.6f, thinkTime = new Vector2(0.8f, 1.6f), attackChance = 0.7f, recoverTime = 0.6f, damage = 13f };
 
         [Header("Damage taken from the player's punches")]
-        [Tooltip("Damage of the weakest punch that still counts.")]
         [Tooltip("Seconds the opponent is stunned when a hit interrupts its wind-up (it is open to counters meanwhile).")]
         [SerializeField] private float interruptStun = 1.25f;
+        [Tooltip("Damage of the weakest punch that still counts.")]
         [SerializeField] private float minPunchDamage = 2f;
         [Tooltip("Damage approached by the strongest punches (diminishing returns, never quite reached).")]
         [SerializeField] private float maxPunchDamage = 12f;

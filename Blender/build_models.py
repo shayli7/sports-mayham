@@ -37,6 +37,7 @@ BLEND_DIR = os.path.join(ROOT, "Blender")
 PREVIEW_DIR = os.path.join(BLEND_DIR, "previews")
 CHAR_DIR = os.path.join(ROOT, "Assets", "Models", "Characters")
 ENV_DIR = os.path.join(ROOT, "Assets", "Models", "Environment")
+TEX_DIR = os.path.join(ROOT, "Assets", "Textures", "Environment")
 
 # Unity (x right, y up, z forward) -> Blender (model faces -Y, z up). Reflection (det -1).
 C3 = Matrix(((-1, 0, 0), (0, 0, -1), (0, 1, 0)))
@@ -75,8 +76,22 @@ def empty(name, parent=None, pos=(0, 0, 0), unity_matrix=None):
     return e
 
 
+def box_uv(bm):
+    """Box-projected UVs in meters (Unity space): each face uses the plane its normal faces most."""
+    layer = bm.loops.layers.uv.verify()
+    bm.normal_update()
+    for face in bm.faces:
+        n = face.normal
+        axis = max(range(3), key=lambda i: abs(n[i]))
+        for loop in face.loops:
+            p = loop.vert.co
+            loop[layer].uv = (p.z, p.y) if axis == 0 else (p.x, p.z) if axis == 1 else (p.x, p.y)
+
+
 def obj(name, bm, material, parent):
-    """Mesh object from a bmesh built in its parent's local Unity space."""
+    """Mesh object from a bmesh built in its parent's local Unity space. Textured materials get box-projected UVs."""
+    if material.node_tree and any(n.type == "TEX_IMAGE" for n in material.node_tree.nodes):
+        box_uv(bm)
     bm.transform(C4)
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     me = bpy.data.meshes.new(name)
@@ -102,22 +117,55 @@ def hex_color(h):
     return tuple(srgb_to_linear(int(h[i:i + 2], 16) / 255.0) for i in (0, 2, 4))
 
 
-def material(name, color, roughness=0.4, coat=0.0, metallic=0.0, emission=None, strength=0.0):
-    """color / emission: hex string or linear RGB tuple."""
+def material(name, color, roughness=0.4, coat=0.0, metallic=0.0, emission=None, strength=0.0,
+             albedo=None, normal=None, tiling=1.0, bump=1.0):
+    """
+    color / emission: hex string or linear RGB tuple.
+    albedo / normal: texture names in TEX_DIR (see make_textures); albedo is a grayscale detail map
+    multiplied with the color, as in Unity's URP Lit (_BaseMap tinted by _BaseColor). tiling: repeats per meter.
+    """
     if isinstance(color, str):
         color = hex_color(color)
     m = bpy.data.materials.new(name)
     m.use_nodes = True
     m.diffuse_color = (*color, 1.0)
     m.roughness = roughness
-    bsdf = next(n for n in m.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+    nodes, links = m.node_tree.nodes, m.node_tree.links
+    bsdf = next(n for n in nodes if n.type == "BSDF_PRINCIPLED")
     inputs = bsdf.inputs
+
+    if albedo or normal:
+        coords = nodes.new("ShaderNodeTexCoord")
+        mapping = nodes.new("ShaderNodeMapping")
+        mapping.inputs["Scale"].default_value = (tiling, tiling, 1)
+        links.new(coords.outputs["UV"], mapping.inputs["Vector"])
+
+        def image_node(tex_name, non_color):
+            node = nodes.new("ShaderNodeTexImage")
+            node.image = bpy.data.images.load(os.path.join(TEX_DIR, tex_name + ".png"), check_existing=True)
+            if non_color:
+                node.image.colorspace_settings.name = "Non-Color"
+            links.new(mapping.outputs["Vector"], node.inputs["Vector"])
+            return node
+
+        if albedo:
+            tint = nodes.new("ShaderNodeVectorMath")
+            tint.operation = "MULTIPLY"
+            tint.inputs[1].default_value = color
+            links.new(image_node(albedo, False).outputs["Color"], tint.inputs[0])
+            links.new(tint.outputs[0], inputs["Base Color"])
+        if normal:
+            normal_map = nodes.new("ShaderNodeNormalMap")
+            normal_map.inputs["Strength"].default_value = bump
+            links.new(image_node(normal, True).outputs["Color"], normal_map.inputs["Color"])
+            links.new(normal_map.outputs["Normal"], inputs["Normal"])
 
     def put(key, value):
         if key in inputs:
             inputs[key].default_value = value
 
-    put("Base Color", (*color, 1.0))
+    if not inputs["Base Color"].is_linked:
+        put("Base Color", (*color, 1.0))
     put("Roughness", roughness)
     put("Metallic", metallic)
     put("Coat Weight", coat)
@@ -569,55 +617,401 @@ def opponent_robot():
                 guard=GUARD["OpponentRobot"], head_extras=opponent_extras)
 
 
-# ---------------------------------------------------------------- environment (skeleton / greybox)
+# ---------------------------------------------------------------- environment textures
+
+TEX_SIZE = 512
+
+
+def _periodic_noise(rng, size, cells):
+    """Tileable value noise: a random cells x cells grid, smoothly interpolated (wraps at the edges)."""
+    import numpy as np
+    grid = rng.random((cells, cells))
+    t = np.arange(size) * cells / size
+    i0 = np.floor(t).astype(int)
+    f = t - i0
+    f = f * f * (3 - 2 * f)
+    i1 = (i0 + 1) % cells
+    rows = grid[i0][:, i0] * (1 - f)[None, :] + grid[i0][:, i1] * f[None, :]
+    rows1 = grid[i1][:, i0] * (1 - f)[None, :] + grid[i1][:, i1] * f[None, :]
+    return rows * (1 - f)[:, None] + rows1 * f[:, None]
+
+
+def _fbm(rng, size, base_cells, octaves, falloff=0.5):
+    import numpy as np
+    total, amp, norm = np.zeros((size, size)), 1.0, 0.0
+    for o in range(octaves):
+        total += _periodic_noise(rng, size, base_cells * 2 ** o) * amp
+        norm += amp
+        amp *= falloff
+    return total / norm
+
+
+def _save_png(name, rgb):
+    import numpy as np
+    h, w = rgb.shape[:2]
+    rgba = np.ones((h, w, 4), dtype=np.float32)
+    rgba[..., :3] = np.clip(rgb, 0, 1)
+    img = bpy.data.images.new(name, w, h, alpha=False)
+    img.pixels.foreach_set(rgba.ravel())
+    img.filepath_raw = os.path.join(TEX_DIR, name + ".png")
+    img.file_format = "PNG"
+    img.save()
+    bpy.data.images.remove(img)
+
+
+def _gray(v):
+    import numpy as np
+    return np.repeat(v[..., None], 3, axis=2)
+
+
+def _normal_from_height(height, strength):
+    """OpenGL-style normal map (green = up in texture space), as both Blender and Unity expect."""
+    import numpy as np
+    dx = (np.roll(height, -1, axis=1) - np.roll(height, 1, axis=1)) * 0.5 * strength
+    dy = (np.roll(height, -1, axis=0) - np.roll(height, 1, axis=0)) * 0.5 * strength
+    n = np.stack((-dx, -dy, np.ones_like(height)), axis=2)
+    n /= np.linalg.norm(n, axis=2, keepdims=True)
+    return n * 0.5 + 0.5
+
+
+def make_textures():
+    """
+    Tileable 512 px detail textures for the arena (Assets/Textures/Environment). The albedo maps are
+    near-white grayscale; the material color tints them (Blender: multiply, Unity: _BaseColor).
+    Pixel rows run bottom to top (Blender's order), so +y in the arrays is +v in UV space.
+    """
+    import numpy as np
+    os.makedirs(TEX_DIR, exist_ok=True)
+    rng = np.random.default_rng(7)
+    n = TEX_SIZE
+    v, u = np.mgrid[0:n, 0:n] / n
+
+    # Fabric (ring canvas): plain weave, threads alternating over and under.
+    threads = 48
+    fu, fv = (u * threads) % 1.0, (v * threads) % 1.0
+    over = ((np.floor(u * threads) + np.floor(v * threads)) % 2).astype(bool)
+    across = np.sin(np.pi * np.where(over, fv, fu))
+    along = 0.75 + 0.25 * np.cos(np.pi * (np.where(over, fu, fv) * 2 - 1)) ** 2
+    weave = across * along
+    fuzz = _fbm(rng, n, 64, 3)
+    blotch = _fbm(rng, n, 4, 4)
+    height = weave * 0.8 + fuzz * 0.2
+    _save_png("Fabric_Albedo", _gray(0.80 + 0.12 * weave + 0.06 * fuzz + 0.06 * (blotch - 0.5)))
+    _save_png("Fabric_Normal", _normal_from_height(height, 10.0))
+
+    # Concrete (stands, steps): soft mottling, fine grain and small pits.
+    mottle = _fbm(rng, n, 4, 5)
+    grain = _fbm(rng, n, 128, 2)
+    pits = (rng.random((n, n)) > 0.996).astype(float)
+    pits = np.maximum(pits, 0.6 * (np.roll(pits, 1, 0) + np.roll(pits, 1, 1)))
+    _save_png("Concrete_Albedo", _gray(0.70 + 0.22 * (mottle - 0.5) * 2 * 0.5 + 0.10 * grain - 0.25 * pits))
+    _save_png("Concrete_Normal", _normal_from_height(mottle * 0.6 + grain * 0.6 - pits * 0.8, 6.0))
+
+    # Tiles (arena floor): 2 x 2 polished tiles per texture with grout lines and per-tile shading.
+    tiles = 2
+    tu, tv = (u * tiles) % 1.0, (v * tiles) % 1.0
+    edge = np.minimum(np.minimum(tu, 1 - tu), np.minimum(tv, 1 - tv))
+    grout = 1.0 - np.clip((edge - 0.006) / 0.006, 0, 1)
+    bevel = np.clip(edge / 0.02, 0, 1)
+    tile_id = (np.floor(u * tiles) + tiles * np.floor(v * tiles)).astype(int)
+    tile_shade = rng.random(tiles * tiles)[tile_id]
+    streaks = _fbm(rng, n, 8, 4)
+    _save_png("Tiles_Albedo", _gray((0.86 + 0.08 * (tile_shade - 0.5) + 0.08 * (streaks - 0.5)) * (1 - 0.55 * grout)))
+    _save_png("Tiles_Normal", _normal_from_height(np.sqrt(bevel) * 0.6 + streaks * 0.08, 8.0))
+
+    # Grain (painted metal, vinyl pads): fine, subtle surface texture.
+    _save_png("Grain_Normal", _normal_from_height(_fbm(rng, n, 64, 3) * 0.7 + _fbm(rng, n, 16, 2) * 0.3, 4.0))
+
+
+# ---------------------------------------------------------------- environment geometry
+
+def rbox(center, size, radius=0.02, segments=3, matrix=None, bm=None):
+    """Box with rounded (beveled) edges. matrix: optional transform applied after centering."""
+    bm = bm or bmesh.new()
+    before = set(bm.verts)
+    verts = bmesh.ops.create_cube(bm, size=1.0)["verts"]
+    bmesh.ops.scale(bm, vec=Vector(size), verts=verts)
+    r = min(radius, min(size) * 0.45)
+    if r > 0:
+        edges = list({e for v in verts for e in v.link_edges})
+        bmesh.ops.bevel(bm, geom=verts + edges, offset=r, segments=segments, profile=0.5,
+                        affect="EDGES", clamp_overlap=True)
+        verts = [v for v in bm.verts if v not in before]
+    m = Matrix.Translation(Vector(center))
+    if matrix is not None:
+        m = matrix @ m
+    bmesh.ops.transform(bm, matrix=m, verts=verts)
+    return bm
+
+
+def band(y, r_in, r_out, h, seg=64, bm=None):
+    """Flat ring (annulus) lying on y, h thick: painted circles on the canvas."""
+    bm = bm or bmesh.new()
+    rings = []
+    for r, yy in ((r_in, y), (r_out, y), (r_out, y + h), (r_in, y + h)):
+        rings.append([bm.verts.new((r * math.cos(a), yy, r * math.sin(a)))
+                      for a in (2 * math.pi * i / seg for i in range(seg))])
+    for a, b in zip(rings, rings[1:] + rings[:1]):
+        for i in range(seg):
+            k = (i + 1) % seg
+            bm.faces.new((a[i], a[k], b[k], b[i]))
+    return bm
+
+
+def transformed(bm, matrix, build):
+    """Runs build(bm) and applies matrix to only the geometry it added."""
+    before = set(bm.verts)
+    build(bm)
+    bmesh.ops.transform(bm, matrix=matrix, verts=[v for v in bm.verts if v not in before])
+    return bm
+
+
+def look_matrix(pos, forward, up=(0, 1, 0)):
+    """Unity-space TRS (no scale) at pos with +Z along forward."""
+    f = Vector(forward).normalized()
+    r = Vector(up).cross(f).normalized()
+    u = f.cross(r)
+    m = Matrix((r, u, f)).transposed().to_4x4()
+    m.translation = Vector(pos)
+    return m
+
+
+# Light truss and lamps (BoxingRing). Lamp heads aim at TARGET; PrefabLibrary adds a Unity spot light
+# LENS_Z in front of each "Lamp N Head" pivot, pointing along its +Z.
+TRUSS_Y = 6.5
+TRUSS_HALF = 3.5
+TRUSS_W = 0.3
+LAMP_DROP = 0.32
+LENS_Z = 0.15
+LAMP_TARGET = Vector((0, 1.0, 0))
+
+
+def truss_beam(p0, p1, w, bm):
+    """Square box truss from p0 to p1: four chords with zigzag lacing on every face."""
+    p0, p1 = Vector(p0), Vector(p1)
+    axis = (p1 - p0).normalized()
+    side = Vector((0, 1, 0)).cross(axis).normalized()
+    up = axis.cross(side)
+    offsets = [(side * sx + up * sy) * (w / 2) for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+    for o in offsets:
+        cylinder(p0 + o, p1 + o, 0.025, seg=12, bm=bm)
+    length = (p1 - p0).length
+    steps = max(2, round(length / 0.5))
+    for f in range(4):
+        a, b = offsets[f], offsets[(f + 1) % 4]
+        for s in range(steps):
+            t0, t1 = s / steps, (s + 1) / steps
+            q0 = p0 + (p1 - p0) * t0 + (a if s % 2 == 0 else b)
+            q1 = p0 + (p1 - p0) * t1 + (b if s % 2 == 0 else a)
+            cylinder(q0, q1, 0.009, seg=6, bm=bm)
+    return bm
+
+
+def lamp(index, parent, pos, mats):
+    """
+    Stage PAR lamp hanging from the truss: clamp, yoke, and a tilting head (can with cooling fins,
+    lens and barn doors). The "Lamp N" object yaws toward the ring, "Lamp N Head" pitches down to it.
+    """
+    world = Vector((0, TRUSS_Y, 0)) + Vector(pos)
+    to_target = LAMP_TARGET - world
+    flat = Vector((to_target.x, 0, to_target.z))
+    root = empty(f"Lamp {index}", parent, unity_matrix=look_matrix(pos, flat))
+
+    # Clamp around the bottom chord, stem and yoke.
+    bm = rbox((0, 0, 0), (0.08, 0.075, 0.08), 0.012)
+    cylinder((-0.055, 0, 0), (0.055, 0, 0), 0.012, seg=12, bm=bm)  # clamp bolt
+    cylinder((0, -0.03, 0), (0, -0.075, 0), 0.018, seg=16, bm=bm)
+    rbox((0, -0.085, 0), (0.37, 0.026, 0.05), 0.01, bm=bm)
+    for side in (-1, 1):
+        rbox((side * 0.172, -0.21, 0), (0.026, 0.28, 0.05), 0.01, bm=bm)
+    obj(f"Lamp {index} Yoke", bm, mats["lamp"], root)
+    bm = bmesh.new()
+    for side in (-1, 1):
+        cylinder((side * 0.185, -LAMP_DROP, 0), (side * 0.215, -LAMP_DROP, 0), 0.032, seg=20, bm=bm)
+    obj(f"Lamp {index} Knobs", bm, mats["dark"], root)
+
+    head_world = world + Vector((0, -LAMP_DROP, 0))
+    aim = LAMP_TARGET - head_world
+    pitch = math.atan2(-aim.y, Vector((aim.x, 0, aim.z)).length)
+    head = empty(f"Lamp {index} Head", root,
+                 unity_matrix=Matrix.Translation((0, -LAMP_DROP, 0)) @ Matrix.Rotation(pitch, 4, "X"))
+
+    # Can: tapered body, rounded back, cooling fins, front bezel, trunnion hubs.
+    bm = cylinder((0, 0, -0.16), (0, 0, 0.13), 0.112, 0.128, seg=40)
+    ellipsoid((0, 0, -0.16), (0.112, 0.112, 0.07), 40, 16, bm=bm)
+    for k in range(4):
+        z = -0.13 + k * 0.04
+        torus((0, 0, z), (0, 0, 1), 0.114 + (z + 0.16) * 0.055 + 0.002, 0.007, 40, 8, bm=bm)
+    for side in (-1, 1):
+        cylinder((side * 0.11, 0, 0), (side * 0.185, 0, 0), 0.022, seg=16, bm=bm)
+    obj(f"Lamp {index} Body", bm, mats["lamp"], head)
+    obj(f"Lamp {index} Bezel", torus((0, 0, 0.133), (0, 0, 1), 0.124, 0.013, 40, 10), mats["dark"], head)
+    obj(f"Lamp {index} Lens", cylinder((0, 0, 0.12), (0, 0, 0.138), 0.113, seg=40), mats["lens"], head)
+
+    # Barn doors: four flaps opened wider than the light cone so they don't cut the beam.
+    bm = bmesh.new()
+    for k in range(4):
+        spin = Matrix.Rotation(k * math.pi / 2, 4, "Z")
+        hinge = Matrix.Translation((0, 0.136, 0.145)) @ Matrix.Rotation(-math.radians(42), 4, "X")
+        transformed(bm, spin @ hinge, lambda b: rbox((0, 0, 0.065), (0.2, 0.006, 0.13), 0.003, 2, bm=b))
+        transformed(bm, spin, lambda b: cylinder((-0.1, 0.136, 0.145), (0.1, 0.136, 0.145), 0.007, seg=8, bm=b))
+    obj(f"Lamp {index} Barn Doors", bm, mats["dark"], head)
+    return root
+
+
+def arena_materials():
+    return {
+        "canvas": material("Arena_Canvas", "D01F2E", roughness=0.85, albedo="Fabric_Albedo", normal="Fabric_Normal",
+                           tiling=2.0, bump=0.6),
+        "red": material("Arena_Red", "D01F2E", roughness=0.4, normal="Grain_Normal", tiling=2.0, bump=0.15),
+        "blue": material("Arena_Blue", "1F4FCF", roughness=0.4, normal="Grain_Normal", tiling=2.0, bump=0.15),
+        "white": material("Arena_White", "EEF0F4", roughness=0.35),
+        "ground": material("Arena_Ground", "121A33", roughness=0.45, albedo="Tiles_Albedo", normal="Tiles_Normal",
+                           tiling=0.5),
+        "concrete": material("Arena_Concrete", "4A505E", roughness=0.85, albedo="Concrete_Albedo",
+                             normal="Concrete_Normal", tiling=0.5),
+        "truss": material("Arena_Truss", "B8BCC4", roughness=0.3, metallic=0.85),
+        "lamp": material("Arena_LampBody", "1A1B1F", roughness=0.45),
+        "lens": material("Arena_LampLens", "FFF1D6", roughness=0.2, emission="FFF1D6", strength=8.0),
+        "dark": material("Arena_Dark", "2A2C31", roughness=0.5),
+    }
+
 
 def boxing_ring():
-    size, floor_h = 5.0, 0.4
+    size, floor_h = 5.0, 0.4  # rope square (post to post) and canvas height, as the game expects
     half = size / 2
-    light = material("Skeleton_Light", "C8CACF", roughness=0.6)
-    mid = material("Skeleton_Mid", "8A8D94", roughness=0.7)
-    dark = material("Skeleton_Dark", "45474D", roughness=0.8)
-    floor = material("Skeleton_Floor", "2C2D31", roughness=0.9)
+    mats = arena_materials()
 
     root = empty("BoxingRing")
-    obj("Arena Floor", plane((0, 0, 0), 40, 40), floor, root)
+    obj("Arena Floor", plane((0, 0, 0), 40, 40), mats["ground"], root)
 
+    # ---- Ring: canvas overhanging a blue skirt, white trim, posts, corner pads, ropes, steps.
     ring = empty("Ring", root)
-    obj("Canvas", box((0, floor_h - 0.05, 0), (size, 0.1, size)), mid, ring)
-    obj("Apron", box((0, (floor_h - 0.1) / 2, 0), (size + 0.4, floor_h - 0.1, size + 0.4)), dark, ring)
+    obj("Canvas", rbox((0, floor_h - 0.05, 0), (size + 0.6, 0.1, size + 0.6), 0.03), mats["canvas"], ring)
+    skirt = size + 0.5
+    obj("Skirt", rbox((0, 0.15, 0), (skirt, 0.3, skirt), 0.04), mats["blue"], ring)
+    obj("Skirt Trim", rbox((0, 0.285, 0), (skirt + 0.04, 0.03, skirt + 0.04), 0.012), mats["white"], ring)
+    obj("Kick Plate", rbox((0, 0.03, 0), (skirt + 0.02, 0.06, skirt + 0.02), 0.015), mats["dark"], ring)
+
+    bm = bmesh.new()  # painted lines: square border inside the ropes and a center circle
+    inset, line = half - 0.25, 0.07
+    for sx, sz, dims in ((0, 1, (2 * inset + line, 0.004, line)), (0, -1, (2 * inset + line, 0.004, line)),
+                         (1, 0, (line, 0.004, 2 * inset)), (-1, 0, (line, 0.004, 2 * inset))):
+        box((sx * inset, floor_h + 0.002, sz * inset), dims, bm=bm)
+    band(floor_h, 0.82, 0.86, 0.004, 96, bm=bm)
+    obj("Canvas Lines", bm, mats["white"], ring)
+    obj("Center Logo", band(floor_h, 0.5, 0.74, 0.003, 96), mats["blue"], ring)
+
     corners = [Vector(c) for c in ((-half, 0, -half), (half, 0, -half), (half, 0, half), (-half, 0, half))]
+    top = floor_h + 1.2
     for i, corner in enumerate(corners):
-        obj(f"Post {i + 1}", cylinder(corner + Vector((0, floor_h - 0.05, 0)), corner + Vector((0, floor_h + 1.2, 0)),
-                                      0.06, seg=24), light, ring)
-    # Three ropes per side, except the side behind the player (it would block the camera).
+        bm = cylinder(corner + Vector((0, floor_h, 0)), corner + Vector((0, top, 0)), 0.055, seg=32)
+        sphere(corner + Vector((0, top, 0)), 0.06, 32, 16, bm=bm)
+        cylinder(corner + Vector((0, floor_h - 0.01, 0)), corner + Vector((0, floor_h + 0.03, 0)), 0.09, seg=32, bm=bm)
+        obj(f"Post {i + 1}", bm, mats["white"], ring)
+        # Corner pad facing the ring center: red corner (opponent side), blue corner, two neutral.
+        inward = Vector((-corner.x, 0, -corner.z)).normalized()
+        pad_mat = {2: mats["red"], 0: mats["blue"]}.get(i, mats["white"])
+        pad = look_matrix(corner + Vector((0, floor_h + 0.75, 0)) + inward * 0.02, inward)
+        obj(f"Corner Pad {i + 1}", rbox((0, 0, 0), (0.2, 0.95, 0.2), 0.06, 4, matrix=pad), pad_mat, ring)
+
+    # Three ropes per side (from the bottom: red, blue, red), except behind the player (it would block
+    # the camera). White ties hold them together at thirds.
+    rope_mats = (mats["red"], mats["blue"], mats["red"])
+    rope_heights = [floor_h + 0.4 + r * 0.35 for r in range(3)]
     ropes = empty("Ropes", ring)
+    ties = bmesh.new()
     for s in range(4):
         p, q = corners[s], corners[(s + 1) % 4]
         if p.z < 0 and q.z < 0:
             continue
-        for r in range(3):
-            h = Vector((0, floor_h + 0.4 + r * 0.35, 0))
-            obj(f"Rope {s + 1}-{r + 1}", cylinder(p + h, q + h, 0.02, seg=12), light, ropes)
+        for r, h in enumerate(rope_heights):
+            off = Vector((0, h, 0))
+            obj(f"Rope {s + 1}-{r + 1}", cylinder(p + off, q + off, 0.022, seg=16), rope_mats[r], ropes)
+        for t in (1 / 3, 2 / 3):
+            c = p + (q - p) * t
+            m = look_matrix(c + Vector((0, (rope_heights[0] + rope_heights[-1]) / 2, 0)), q - p)
+            rbox((0, 0, 0), (0.058, rope_heights[-1] - rope_heights[0] + 0.06, 0.035), 0.012, 2, matrix=m, bm=ties)
+    obj("Rope Ties", ties, mats["white"], ropes)
 
-    # Stands: stepped blocks on all four sides with aisles at the corners.
+    bm = bmesh.new()  # steps up to the apron on the -x side
+    for i in range(3):
+        depth = 0.3 * (3 - i)
+        rbox((-(size + 0.6) / 2 - depth / 2, (i + 1) * 0.065, 0), (depth, (i + 1) * 0.13, 1.1), 0.02, bm=bm)
+    obj("Steps", bm, mats["concrete"], ring)
+
+    # ---- Barriers around the floor, with aisles at the corners.
+    barriers = empty("Barriers", root)
+    panels, rails = bmesh.new(), bmesh.new()
+    d = 6.4
+    for dx, dz in ((0, 1), (1, 0), (0, -1), (-1, 0)):
+        along = Vector((dz, 0, dx))
+        out = Vector((dx, 0, dz))
+        for k in range(6):
+            c = out * d + along * (-5.0 + k * 2.0) + Vector((0, 0.5, 0))
+            rbox((0, 0, 0), (1.9, 1.0, 0.08), 0.03, matrix=look_matrix(c, out), bm=panels)
+        cylinder(out * d + along * -6 + Vector((0, 1.03, 0)), out * d + along * 6 + Vector((0, 1.03, 0)), 0.04,
+                 seg=16, bm=rails)
+    obj("Barrier Panels", panels, mats["blue"], barriers)
+    obj("Barrier Rails", rails, mats["white"], barriers)
+
+    # ---- Stands: concrete risers with rows of seats, alternating red and blue rows.
     stands = empty("Stands", root)
     for s, (dx, dz) in enumerate(((0, 1), (1, 0), (0, -1), (-1, 0))):
+        out = Vector((dx, 0, dz))
+        along = Vector((dz, 0, dx))
+        risers = bmesh.new()
+        seats = {0: bmesh.new(), 1: bmesh.new()}
         for row in range(5):
-            d = 7.5 + row * 0.9
+            dist = 7.5 + row * 0.9
             height = 0.45 * (row + 1)
-            center = Vector((dx * d, height / 2, dz * d))
-            dims = (0.9, height, 14) if dx else (14, height, 0.9)
-            obj(f"Stand {s + 1} Row {row + 1}", box(center, dims), mid if row % 2 else dark, stands)
+            frame = look_matrix(out * dist, -out)  # +Z toward the ring
+            rbox((0, height / 2, 0), (14, height, 0.9), 0.03, 2, matrix=frame, bm=risers)
+            seat_bm = seats[row % 2]
+            for k in range(24):
+                x = -6.9 + (k + 0.5) * 13.8 / 24
+                rbox((x, height + 0.2, 0.05), (0.46, 0.06, 0.42), 0.02, 1, matrix=frame, bm=seat_bm)
+                rbox((x, height + 0.42, -0.17), (0.46, 0.42, 0.05), 0.02, 1, matrix=frame, bm=seat_bm)
+                rbox((x, height + 0.09, 0.0), (0.08, 0.18, 0.2), 0.01, 1, matrix=frame, bm=seat_bm)
+        obj(f"Stand {s + 1}", risers, mats["concrete"], stands)
+        obj(f"Stand {s + 1} Seats Blue", seats[0], mats["blue"], stands)
+        obj(f"Stand {s + 1} Seats Red", seats[1], mats["red"], stands)
 
-    # Lighting truss hanging over the ring.
-    truss = empty("Light Truss", root, (0, 6.5, 0))
-    t = 3.5
-    for name, c, dims in (("North", (0, 0, t), (2 * t + 0.25, 0.25, 0.25)), ("South", (0, 0, -t), (2 * t + 0.25, 0.25, 0.25)),
-                          ("East", (t, 0, 0), (0.25, 0.25, 2 * t)), ("West", (-t, 0, 0), (0.25, 0.25, 2 * t))):
-        obj(f"Truss {name}", box(c, dims), dark, truss)
-    for i, (x, z) in enumerate(((-t, -t), (t, -t), (t, t), (-t, t))):
-        obj(f"Lamp {i + 1}", box((x * 0.9, -0.3, z * 0.9), (0.4, 0.35, 0.4)), light, truss)
+    # ---- Lighting truss over the ring, hung from the ceiling, with a lamp under each corner.
+    truss = empty("Light Truss", root, (0, TRUSS_Y, 0))
+    t = TRUSS_HALF
+    bm = bmesh.new()
+    for p0, p1 in (((-t, 0, t), (t, 0, t)), ((-t, 0, -t), (t, 0, -t)), ((t, 0, -t), (t, 0, t)), ((-t, 0, -t), (-t, 0, t))):
+        truss_beam(p0, p1, TRUSS_W, bm)
+    for x, z in ((-t, -t), (t, -t), (t, t), (-t, t)):
+        rbox((x, 0, z), (TRUSS_W + 0.06, TRUSS_W + 0.06, TRUSS_W + 0.06), 0.03, bm=bm)
+        cylinder((x, TRUSS_W / 2, z), (x, 14 - TRUSS_Y, z), 0.008, seg=6, bm=bm)  # hanging cables
+    obj("Truss", bm, mats["truss"], truss)
+    hang = -(TRUSS_W + 0.06) / 2 - 0.0375  # clamp under the corner block
+    for i, (x, z) in enumerate(((-1, -1), (1, -1), (1, 1), (-1, 1))):
+        lamp(i + 1, truss, (x * t, hang, z * t), mats)
+    preview_spots()
     return root
+
+
+def preview_spots():
+    """Blender spot lights matching the Unity ones PrefabLibrary adds to each lamp head (preview only)."""
+    bpy.context.view_layer.update()
+    for ob in list(bpy.data.objects):
+        if not (ob.name.startswith("Lamp ") and ob.name.endswith(" Head")):
+            continue
+        mw = ob.matrix_world
+        pos = mw @ ub((0, 0, LENS_Z))
+        forward = (mw.to_3x3() @ ub((0, 0, 1))).normalized()
+        data = bpy.data.lights.new(ob.name + " Spot", "SPOT")
+        data.energy = 1500
+        data.color = (1.0, 0.92, 0.8)
+        data.spot_size = math.radians(60)
+        data.spot_blend = 0.35
+        data.shadow_soft_size = 0.1
+        light = link(bpy.data.objects.new(ob.name + " Spot", data))
+        light.location = pos
+        light.rotation_euler = forward.to_track_quat("-Z", "Y").to_euler()
 
 
 def floor():
@@ -655,7 +1049,7 @@ def export_fbx(root, path):
         filepath=path, use_selection=True, object_types={"EMPTY", "MESH"},
         apply_scale_options="FBX_SCALE_ALL", axis_forward="-Z", axis_up="Y", bake_space_transform=False,
         use_mesh_modifiers=True, mesh_smooth_type="OFF", add_leaf_bones=False, bake_anim=False,
-        path_mode="AUTO")
+        path_mode="STRIP")  # textures are assigned in Unity (PrefabLibrary), not embedded
 
 
 def setup_preview(cam_unity, target_unity, lens=50, res=(900, 900)):
@@ -749,7 +1143,15 @@ def lineup():
     opponent = imported["OpponentRobot"]
     opponent.matrix_world = (Matrix.Translation(ub((0, 1.25, 0.9))) @ Matrix.Rotation(math.pi, 4, "Z")
                              @ opponent.matrix_world.to_3x3().to_4x4())
+    # FBX import drops the texture tint and paths: put the arena's own materials back.
+    fresh = {m.name.split(".")[0]: m for m in arena_materials().values()}
+    for ob in imported["BoxingRing"].children_recursive:
+        for slot in getattr(ob, "material_slots", []):
+            base = slot.material.name.split(".")[0] if slot.material else None
+            if base in fresh:
+                slot.material = fresh[base]
     setup_preview((3.2, 2.6, -4.2), (0, 0.9, 0), lens=35, res=(1400, 900))
+    preview_spots()
     render(os.path.join(PREVIEW_DIR, "Lineup.png"))
 
 
@@ -757,6 +1159,8 @@ def main():
     os.makedirs(PREVIEW_DIR, exist_ok=True)
     os.makedirs(CHAR_DIR, exist_ok=True)
     os.makedirs(ENV_DIR, exist_ok=True)
+    reset()
+    make_textures()
     robot_cam, robot_target = (1.0, 0.15, 2.2), (0, -0.2, 0.1)
     for name, cfg in (("PlayerRobot", player_robot), ("OpponentRobot", opponent_robot)):
         right = Vector(GUARD[name])  # the robot's right glove (+x)
@@ -764,7 +1168,9 @@ def main():
                  ("GloveBack", right + Vector((0.7, 0.2, -0.5)), right + Vector((0, 0, -0.07)), 50, "Right Glove"),
                  ("Arm", right + Vector((1.0, 0.3, 0.2)), right + Vector((0, -0.1, -0.15)), 45, None)]
         make(name, lambda cfg=cfg: build_robot(cfg()), CHAR_DIR, robot_cam, robot_target, extra_views=views)
-    make("BoxingRing", boxing_ring, ENV_DIR, (9.0, 7.0, -13.0), (0, 0.5, 1.0), lens=28, res=(1400, 900))
+    make("BoxingRing", boxing_ring, ENV_DIR, (9.0, 7.0, -13.0), (0, 0.5, 1.0), lens=28, res=(1400, 900),
+         extra_views=[("Lamp", (2.3, 5.2, 1.6), (3.5, 5.85, 3.5), 50, None),
+                      ("Corner", (0.6, 1.9, 0.4), (2.5, 0.9, 2.5), 35, None)])
     make("Floor", floor, ENV_DIR, (8.0, 6.0, -12.0), (0, 0, 0), lens=28, res=(1200, 800))
     lineup()
 
