@@ -23,6 +23,9 @@ namespace SportsMayhem.Calibration
         [SerializeField] private PlayerPresence presence;
         [Tooltip("When the player leaves the picture, the game stops, and once they are back they recalibrate before it continues.")]
         [SerializeField] private bool recalibrateAfterFaceLoss = true;
+        [Tooltip("The 'make a T' step measures your arms and is only needed once. Later recalibrations (after leaving the picture, or the " +
+                 "Recalibrate button) only ask you to get back in position, so play keeps flowing. Turn off to measure every time.")]
+        [SerializeField] private bool tPoseOnlyFirstTime = true;
         [Tooltip("Skip calibration on start when this device already has a saved calibration.")]
         [SerializeField] private bool useSavedCalibration = true;
         [SerializeField] private BodyChecks.Limits limits = new BodyChecks.Limits();
@@ -55,6 +58,12 @@ namespace SportsMayhem.Calibration
         public bool PausedForFace => IsPaused && _faceLost;
 
         private bool _faceLost;
+        private bool _includeTPose = true;
+
+        // While getting in position we also note where the player stands (used when the T-pose is skipped).
+        private int _frameSamples;
+        private Vector2 _frameCenter;
+        private float _frameWidth;
 
         private bool LightBlocks => Light == LightLevel.Dim || Light == LightLevel.TooDark;
 
@@ -89,8 +98,15 @@ namespace SportsMayhem.Calibration
                 presence = tracker.gameObject.AddComponent<PlayerPresence>();
                 presence.Initialize(tracker);
             }
-            if (useSavedCalibration && PlayerCalibration.Current.isCalibrated) EnterPlaying();
-            else BeginCalibration();
+            if (useSavedCalibration && PlayerCalibration.Current.isCalibrated)
+            {
+                EnterPlaying();
+            }
+            else
+            {
+                BeginCalibration();
+                _includeTPose = true; // starting without a saved calibration (or asked to calibrate at start): measure the arms
+            }
         }
 
         public void BeginCalibration()
@@ -100,6 +116,10 @@ namespace SportsMayhem.Calibration
             CurrentState = State.Framing;
             _holdTimer = 0f;
             _faceLost = false;
+
+            // The arms only need measuring once; after that, getting back in position is enough.
+            _includeTPose = !tPoseOnlyFirstTime || !PlayerCalibration.Current.isCalibrated;
+            ResetFramingSamples();
         }
 
         private void Update()
@@ -118,12 +138,31 @@ namespace SportsMayhem.Calibration
                     {
                         CurrentIssue = PresenceIssue;
                     }
-                    _holdTimer = CurrentIssue == FramingIssue.None ? _holdTimer + dt : 0f;
+                    if (CurrentIssue == FramingIssue.None)
+                    {
+                        _holdTimer += dt;
+                        _frameSamples++;
+                        _frameCenter += BodyChecks.ShoulderCenter(pose);
+                        _frameWidth += BodyChecks.ScreenShoulderWidth(pose);
+                    }
+                    else
+                    {
+                        _holdTimer = 0f;
+                        ResetFramingSamples();
+                    }
+
                     if (_holdTimer >= framingHoldTime)
                     {
-                        CurrentState = State.TPose;
-                        _holdTimer = 0f;
-                        ResetSamples();
+                        if (_includeTPose)
+                        {
+                            CurrentState = State.TPose;
+                            _holdTimer = 0f;
+                            ResetSamples();
+                        }
+                        else
+                        {
+                            FinishQuickRecalibration();
+                        }
                     }
                     break;
 
@@ -207,6 +246,37 @@ namespace SportsMayhem.Calibration
             _sumScreenCenter += BodyChecks.ShoulderCenter(pose);
         }
 
+        private void ResetFramingSamples()
+        {
+            _frameSamples = 0;
+            _frameCenter = Vector2.zero;
+            _frameWidth = 0f;
+        }
+
+        /// <summary>
+        /// Recalibration without the T-pose: keeps the measured arms and only updates where the player stands
+        /// (so the character is centered on them again), then play continues.
+        /// </summary>
+        private void FinishQuickRecalibration()
+        {
+            var previous = PlayerCalibration.Current;
+            if (_frameSamples > 0)
+            {
+                var n = (float)_frameSamples;
+                PlayerCalibration.Save(new PlayerCalibration
+                {
+                    isCalibrated = previous.isCalibrated,
+                    shoulderWidth = previous.shoulderWidth,
+                    upperArmLength = previous.upperArmLength,
+                    forearmLength = previous.forearmLength,
+                    screenShoulderWidth = _frameWidth / n,
+                    screenCenter = _frameCenter / n,
+                });
+            }
+            EnterPlaying();
+            CalibrationCompleted?.Invoke();
+        }
+
         private void FinishCalibration()
         {
             if (_samples == 0) return;
@@ -252,7 +322,7 @@ namespace SportsMayhem.Calibration
                 case State.Framing:
                     DrawGuideBox(CurrentIssue == FramingIssue.None ? Color.green : Color.white);
                     DrawBodyDots(tracker.Current);
-                    DrawLightStatus(DrawPanel("Step 1 of 2: Get in position", BodyChecks.Describe(CurrentIssue), _holdTimer / framingHoldTime));
+                    DrawLightStatus(DrawPanel(_includeTPose ? "Step 1 of 2: Get in position" : "Get back in position", BodyChecks.Describe(CurrentIssue), _holdTimer / framingHoldTime));
                     DrawSkipButton();
                     break;
 
@@ -272,8 +342,8 @@ namespace SportsMayhem.Calibration
                         {
                             DrawFaceBox();
                             var text = CurrentIssue != FramingIssue.None
-                                ? BodyChecks.Describe(CurrentIssue) + "\nThen you'll recalibrate before the game continues."
-                                : "Got you. Starting recalibration...";
+                                ? BodyChecks.Describe(CurrentIssue) + "\nThen a quick position check, and the game continues."
+                                : "Got you. One quick position check...";
                             DrawPanel("You're out of frame: game stopped", text, _goodTimer / resumeAfter);
                         }
                         else
