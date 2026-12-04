@@ -72,9 +72,13 @@ It is measured against the baseline, not against the calibration position, becau
 | Situation | Result |
 |---|---|
 | Dodging (now or in the last 0.25 s) | no damage |
-| Guarding (last 0.3 s) **and** a guarding glove was in the attack's path (glove hitbox 0.3 x 0.3 x 0.7 m, deeper along the punch) | clean block: 5% damage, the opponent's glove bounces back |
-| Guarding, but no glove in the path | partial block: 50% |
-| Otherwise | hit: full damage |
+| Guarding (last 0.3 s) **and** a guarding glove was in the attack's path (glove hitbox 0.3 x 0.3 x 0.7 m, deeper along the punch) | perfect block: stops 90%, the opponent's glove bounces back |
+| Guarding, but no glove in the path | partial block: stops 70% |
+| Otherwise (or stunned) | hit: full damage |
+
+**Block durability** (`BlockDurability`, one per hand, owned by `BoxingMatch`). Each block absorbs 40 damage (the attack's full strength) before it breaks. Past half durability the block is 25% less effective.
+A broken block stops working and the player is **stunned 0.5 s** (no punching, blocking or dodging; `BoxingMatch.StunPlayer`). Durability climbs back after 1.5 s without absorbing a hit, faster the longer the rest; a broken block works again at 25%.
+Refilled each round. With both hands guarding, the glove in the path takes the hit, then the sturdier block.
 
 The opponent's attack path is one function (`BoxingOpponent.StrikePointLocal`) shared by the animation and the block check.
 
@@ -95,7 +99,7 @@ The opponent's attack path is one function (`BoxingOpponent.StrikePointLocal`) s
 | Opponent hitbox size / reach, damage range, punch-type multipliers | `Opponent` -> `Boxing Opponent` |
 | Guard zone, hold time, dodge distances, stance follow time | `Defense Detector` |
 | Glove block hitbox size | `Block Resolver` |
-| Rounds, round length, health, knockdowns, block leak percentages, grace windows | `Boxing Match` |
+| Rounds, round length, health, knockdowns, block reduction percentages, stun time, block durability, stamina, grace windows | `Boxing Match` |
 | Smoothing (lag vs jitter) | `Pose Tracker` (`Min Cutoff`, `Beta`) |
 | Tracking speed (Lite model, resolution, frames in flight) | `Media Pipe Pose Source` |
 

@@ -35,6 +35,7 @@ namespace SportsMayhem.Boxing
             match.PlayerPunchResolved += OnPunch;
             match.OpponentAttackResolved += OnAttack;
             match.Knockdown += OnKnockdown;
+            match.BlockBroken += OnBlockBroken;
         }
 
         private void OnDisable()
@@ -43,6 +44,7 @@ namespace SportsMayhem.Boxing
             match.PlayerPunchResolved -= OnPunch;
             match.OpponentAttackResolved -= OnAttack;
             match.Knockdown -= OnKnockdown;
+            match.BlockBroken -= OnBlockBroken;
         }
 
         private void OnPunch(Punch punch, HitResult result)
@@ -68,6 +70,9 @@ namespace SportsMayhem.Boxing
                 case BoxingMatch.DefenseOutcome.Hit: Add($"OUCH  -{damage:F0}", new Color(1f, 0.3f, 0.3f), 0.5f, 0.6f); break;
             }
         }
+
+        private void OnBlockBroken(Hand hand) =>
+            Add((hand == Hand.Left ? "LEFT" : "RIGHT") + " BLOCK BROKEN!", new Color(1f, 0.3f, 0.3f), 0.5f, 0.45f);
 
         private void OnKnockdown(bool opponentDown) =>
             Add(opponentDown ? "KNOCKDOWN!" : "YOU'RE DOWN!", opponentDown ? new Color(1f, 0.85f, 0.2f) : new Color(1f, 0.3f, 0.3f), 0.5f, 0.3f);
@@ -121,6 +126,7 @@ namespace SportsMayhem.Boxing
                     break;
                 case BoxingMatch.Phase.Fighting:
                     DrawWarning();
+                    if (match.PlayerStunned) Center("STUNNED!", _big, UnityEngine.Screen.height * 0.45f, new Color(1f, 0.3f, 0.3f));
                     DrawGuardIndicator(w, h);
                     break;
                 case BoxingMatch.Phase.Knockdown:
@@ -157,10 +163,18 @@ namespace SportsMayhem.Boxing
             var staminaLabel = stamina.IsEmpty ? "STAMINA: EXHAUSTED (no damage)" : stamina.IsTired ? "STAMINA: TIRED (-20% damage)" : "STAMINA";
             DrawBar(new Rect(24f, top + barH * 2.6f, barW * 0.7f, barH * 0.6f), stamina.Value, staminaColor, staminaLabel, false);
 
+            DrawBar(new Rect(24f, top + barH * 4f, barW * 0.35f, barH * 0.6f), match.BlockOf(Hand.Left).Fraction, BlockColor(match.BlockOf(Hand.Left)), BlockLabel("L BLOCK", match.BlockOf(Hand.Left)), false);
+            DrawBar(new Rect(24f + barW * 0.4f, top + barH * 4f, barW * 0.35f, barH * 0.6f), match.BlockOf(Hand.Right).Fraction, BlockColor(match.BlockOf(Hand.Right)), BlockLabel("R BLOCK", match.BlockOf(Hand.Right)), false);
+
             var time = Mathf.Max(0f, match.RoundTimeLeft);
             Label(new Rect(w * 0.5f - 150f, top - barH * 0.4f, 300f, barH * 2f),
                 $"R{match.Round}/{match.Rounds}  {Mathf.FloorToInt(time / 60f)}:{Mathf.FloorToInt(time % 60f):00}", _medium, Color.white);
         }
+
+        private static Color BlockColor(BlockDurability b) =>
+            b.IsBroken ? new Color(1f, 0.3f, 0.2f) : b.IsWorn ? new Color(1f, 0.75f, 0.2f) : new Color(0.4f, 0.8f, 1f);
+
+        private static string BlockLabel(string name, BlockDurability b) => b.IsBroken ? name + " BROKEN" : name;
 
         private void DrawBar(Rect rect, float fill, Color color, string label, bool rightAligned)
         {

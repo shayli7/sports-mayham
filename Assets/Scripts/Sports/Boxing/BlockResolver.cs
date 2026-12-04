@@ -81,6 +81,13 @@ namespace SportsMayhem.Boxing
             return (leftGuard && (LeftInPath || _latchedLeft)) || (rightGuard && (RightInPath || _latchedRight));
         }
 
+        /// <summary>True if this hand's glove is in the attack path now, or was while guarding during this attack.</summary>
+        public bool HandInPath(Hand hand)
+        {
+            Refresh();
+            return hand == Hand.Left ? LeftInPath || _latchedLeft : RightInPath || _latchedRight;
+        }
+
         private bool IsInPath(Transform glove)
         {
             if (glove == null) return false;
