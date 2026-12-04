@@ -82,8 +82,15 @@ namespace SportsMayhem.Boxing
             if (opponent != null) opponent.AttackLanded -= HandleOpponentAttack;
         }
 
+        /// <summary>A match is running (countdown, fighting, knockdown or between rounds), as opposed to choosing the difficulty or the result screen.</summary>
+        private bool InMatch => CurrentPhase == Phase.Countdown || CurrentPhase == Phase.Fighting ||
+                               CurrentPhase == Phase.Knockdown || CurrentPhase == Phase.RoundBreak;
+
         private void Update()
         {
+            // Leaving the picture only stops the game and asks for a recalibration during a match.
+            if (calibration != null) calibration.GameInProgress = InMatch;
+
             var dt = Time.deltaTime;
             switch (CurrentPhase)
             {
