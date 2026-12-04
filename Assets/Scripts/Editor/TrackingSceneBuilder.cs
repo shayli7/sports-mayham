@@ -210,14 +210,22 @@ namespace SportsMayhem.EditorTools
             var recorder = tracking.AddComponent<PoseRecorder>();
             var calibration = tracking.AddComponent<CalibrationController>();
             var light = tracking.AddComponent<LightMeter>();
+            var presence = tracking.AddComponent<PlayerPresence>();
 
             var lite = FindModel("pose_landmarker_lite");
             var full = FindModel("pose_landmarker_full");
-            SetReferences(live, ("liteModel", lite), ("fullModel", full));
+            var face = FindModel("blaze_face_short_range");
+            SetReferences(live, ("liteModel", lite), ("fullModel", full), ("faceModel", face));
+            if (face == null)
+            {
+                Debug.LogWarning("[Sports Mayhem] blaze_face_short_range.bytes was not found, so the face check is off. " +
+                                 "Drag it into 'Face Model' on the Tracking object's Media Pipe Pose Source.");
+            }
+            SetReferences(presence, ("tracker", tracker));
             SetReferences(tracker, ("liveSource", live), ("playbackSource", playback));
             SetReferences(recorder, ("tracker", tracker));
             SetReferences(light, ("tracker", tracker));
-            SetReferences(calibration, ("tracker", tracker), ("lightMeter", light));
+            SetReferences(calibration, ("tracker", tracker), ("lightMeter", light), ("presence", presence));
             return (tracker, calibration, lite != null && full != null);
         }
 

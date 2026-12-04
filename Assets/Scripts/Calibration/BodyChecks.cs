@@ -12,6 +12,10 @@ namespace SportsMayhem.Calibration
         TooDark,
         /// <summary>Dim enough to slow the camera down. Calibration waits for more light; play does not pause for it.</summary>
         TooDim,
+        /// <summary>The face detector can't find the player's face (turned away, too dark, too far, or not in view).</summary>
+        FaceNotFound,
+        /// <summary>The player's face is cut off by the edge of the picture.</summary>
+        FaceCutOff,
         TooClose,
         TooFar,
         TooFarLeft,
@@ -124,6 +128,8 @@ namespace SportsMayhem.Calibration
                 case FramingIssue.None: return "Perfect, hold still";
                 case FramingIssue.NoPerson: return "Step in front of the camera so your head and shoulders are visible";
                 case FramingIssue.TooDark: return "It's too dark. Turn on the lights or face a lamp before continuing";
+                case FramingIssue.FaceNotFound: return "We can't see your face. Step back in front of the camera and face it";
+                case FramingIssue.FaceCutOff: return "Your face is cut off by the edge of the picture. Move toward the middle";
                 case FramingIssue.TooDim: return "The light is dim and slows the camera down. Turn up the lights, or face a lamp, before continuing";
                 case FramingIssue.TooClose: return "Step back a little";
                 case FramingIssue.TooFar: return "Come a little closer";

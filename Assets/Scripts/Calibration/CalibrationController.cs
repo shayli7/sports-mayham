@@ -19,6 +19,10 @@ namespace SportsMayhem.Calibration
         [SerializeField] private PoseTracker tracker;
         [Tooltip("Tells calibration when the light is too dim. Found or added automatically when empty.")]
         [SerializeField] private LightMeter lightMeter;
+        [Tooltip("Checks the player's face is in the picture. Found or added automatically when empty.")]
+        [SerializeField] private PlayerPresence presence;
+        [Tooltip("When the player leaves the picture, the game stops, and once they are back they recalibrate before it continues.")]
+        [SerializeField] private bool recalibrateAfterFaceLoss = true;
         [Tooltip("Skip calibration on start when this device already has a saved calibration.")]
         [SerializeField] private bool useSavedCalibration = true;
         [SerializeField] private BodyChecks.Limits limits = new BodyChecks.Limits();
@@ -41,6 +45,16 @@ namespace SportsMayhem.Calibration
 
         /// <summary>The light level from the <see cref="LightMeter"/> (Unknown when there is none).</summary>
         public LightLevel Light => lightMeter != null ? lightMeter.Level : LightLevel.Unknown;
+
+        /// <summary>Why the player's face isn't counted as in the picture (None when it is, or when the face check is off).</summary>
+        private FramingIssue PresenceIssue => presence != null ? presence.Issue : FramingIssue.None;
+
+        private static bool IsFaceIssue(FramingIssue issue) => issue == FramingIssue.FaceNotFound || issue == FramingIssue.FaceCutOff;
+
+        /// <summary>True while the game is stopped because the player left the picture.</summary>
+        public bool PausedForFace => IsPaused && _faceLost;
+
+        private bool _faceLost;
 
         private bool LightBlocks => Light == LightLevel.Dim || Light == LightLevel.TooDark;
 
@@ -69,15 +83,23 @@ namespace SportsMayhem.Calibration
                 lightMeter = tracker.gameObject.AddComponent<LightMeter>();
                 lightMeter.Initialize(tracker);
             }
+            if (presence == null) presence = GetComponent<PlayerPresence>();
+            if (presence == null && tracker != null)
+            {
+                presence = tracker.gameObject.AddComponent<PlayerPresence>();
+                presence.Initialize(tracker);
+            }
             if (useSavedCalibration && PlayerCalibration.Current.isCalibrated) EnterPlaying();
             else BeginCalibration();
         }
 
         public void BeginCalibration()
         {
-            SetPaused(false);
+            // Recalibrating in the middle of a game keeps the game frozen until it is done.
+            SetPaused(CurrentState == State.Playing);
             CurrentState = State.Framing;
             _holdTimer = 0f;
+            _faceLost = false;
         }
 
         private void Update()
@@ -91,6 +113,11 @@ namespace SportsMayhem.Calibration
             {
                 case State.Framing:
                     CurrentIssue = BodyChecks.CheckFraming(pose, limits, light);
+                    // The face check comes before the body checks (but after the light, which it depends on).
+                    if (PresenceIssue != FramingIssue.None && CurrentIssue != FramingIssue.TooDim && CurrentIssue != FramingIssue.TooDark)
+                    {
+                        CurrentIssue = PresenceIssue;
+                    }
                     _holdTimer = CurrentIssue == FramingIssue.None ? _holdTimer + dt : 0f;
                     if (_holdTimer >= framingHoldTime)
                     {
@@ -102,6 +129,7 @@ namespace SportsMayhem.Calibration
 
                 case State.TPose:
                     CurrentIssue = light == LightLevel.Dim ? FramingIssue.TooDim : BodyChecks.CheckTracking(pose, limits, light);
+                    if (CurrentIssue == FramingIssue.None) CurrentIssue = PresenceIssue;
                     if (CurrentIssue == FramingIssue.None && BodyChecks.IsTPose(pose, limits.minVisibility))
                     {
                         _holdTimer += dt;
@@ -124,18 +152,31 @@ namespace SportsMayhem.Calibration
         private void UpdatePause(PoseFrame pose, float dt)
         {
             // During play only really dark light pauses the game; dim light is only a calibration matter.
-            CurrentIssue = BodyChecks.CheckTracking(pose, limits, Light);
-            if (CurrentIssue != FramingIssue.None)
+            var issue = BodyChecks.CheckTracking(pose, limits, Light);
+            if (issue == FramingIssue.None) issue = PresenceIssue;
+            CurrentIssue = issue;
+            var faceIssue = IsFaceIssue(issue);
+
+            if (issue != FramingIssue.None)
             {
                 _goodTimer = 0f;
                 _issueTimer += dt;
-                if (!IsPaused && _issueTimer >= pauseAfter) SetPaused(true);
+                // A lost face stops the game right away: PlayerPresence has already waited out short gaps.
+                if (!IsPaused && _issueTimer >= (faceIssue ? 0f : pauseAfter)) SetPaused(true);
+                if (faceIssue && IsPaused) _faceLost = true;
             }
             else
             {
                 _issueTimer = 0f;
                 _goodTimer += dt;
-                if (IsPaused && _goodTimer >= resumeAfter) SetPaused(false);
+                if (!IsPaused) _faceLost = false;
+                else if (_goodTimer >= resumeAfter)
+                {
+                    // Back in view. After leaving the picture the player has probably moved, so they recalibrate first.
+                    if (_faceLost && recalibrateAfterFaceLoss) BeginCalibration();
+                    else SetPaused(false);
+                    _faceLost = false;
+                }
             }
         }
 
@@ -227,7 +268,18 @@ namespace SportsMayhem.Calibration
                 case State.Playing:
                     if (IsPaused)
                     {
-                        DrawPanel("Paused", BodyChecks.Describe(CurrentIssue), _goodTimer / resumeAfter);
+                        if (_faceLost)
+                        {
+                            DrawFaceBox();
+                            var text = CurrentIssue != FramingIssue.None
+                                ? BodyChecks.Describe(CurrentIssue) + "\nThen you'll recalibrate before the game continues."
+                                : "Got you. Starting recalibration...";
+                            DrawPanel("You're out of frame: game stopped", text, _goodTimer / resumeAfter);
+                        }
+                        else
+                        {
+                            DrawPanel("Paused", BodyChecks.Describe(CurrentIssue), _goodTimer / resumeAfter);
+                        }
                     }
                     else
                     {
@@ -301,8 +353,8 @@ namespace SportsMayhem.Calibration
 
         private void DrawSkipButton()
         {
-            // Skipping would get around the light check, so it only shows once the light is fine.
-            if (LightBlocks) return;
+            // Skipping would get around the light and face checks, so it only shows once both are fine.
+            if (LightBlocks || PresenceIssue != FramingIssue.None) return;
             var size = _buttonStyle.fontSize;
             var rect = new Rect(UnityEngine.Screen.width - size * 7f - 16f, UnityEngine.Screen.height - size * 2.2f - 16f, size * 7f, size * 2.2f);
             if (GUI.Button(rect, PlayerCalibration.Current.isCalibrated ? "Use saved" : "Skip", _buttonStyle)) EnterPlaying();
@@ -321,8 +373,25 @@ namespace SportsMayhem.Calibration
             DrawRect(new Rect(box.xMax - t, box.y, t, box.height), color);
         }
 
+        /// <summary>The face the detector found: green when it counts as yours, yellow when it doesn't.</summary>
+        private void DrawFaceBox()
+        {
+            if (presence == null || !presence.Active || !presence.HasFaceBox) return;
+            var face = presence.FaceBox;
+            var min = ToGui(new Vector2(face.xMin, face.yMax));
+            var max = ToGui(new Vector2(face.xMax, face.yMin));
+            var box = Rect.MinMaxRect(min.x, min.y, max.x, max.y);
+            var color = presence.LastVerdict == FaceVerdict.Good ? new Color(0.3f, 1f, 0.4f) : new Color(1f, 0.8f, 0.2f);
+            const float t = 3f;
+            DrawRect(new Rect(box.x, box.y, box.width, t), color);
+            DrawRect(new Rect(box.x, box.yMax - t, box.width, t), color);
+            DrawRect(new Rect(box.x, box.y, t, box.height), color);
+            DrawRect(new Rect(box.xMax - t, box.y, t, box.height), color);
+        }
+
         private void DrawBodyDots(PoseFrame pose)
         {
+            DrawFaceBox();
             if (!pose.hasPose) return;
             DrawDot(pose, PoseJoint.Nose, Color.white);
             DrawDot(pose, PoseJoint.LeftShoulder, new Color(0.25f, 0.55f, 1f));
