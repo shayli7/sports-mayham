@@ -11,6 +11,19 @@ FPS from dim light; all of those were fixed). It has **not** been tested on a ph
 compile-checked against hand-written stand-ins for the Unity and MediaPipe APIs, and the pure maths was tested separately.
 Treat every number below as a first guess to tune.
 
+## Latest changes: stamina, block durability, wind-up stun
+Three mechanics were added after the first playable. **Not compiled or run in Unity yet**; the numbers are guesses. Regenerate the scene (**Create Boxing Scene**) to get the new `Windup Detector`.
+
+| Mechanic | Files | Rules |
+|---|---|---|
+| Punch stamina | `Sports/Boxing/PunchStamina` (plain class, owned by `BoxingMatch`) | Each punch costs 5% of the meter after a pause, up to 16% when thrown right after the previous one (gap <= 0.35 s; >= 1.5 s = cheapest). At or below 50% damage is -20%; at 0 punches deal no damage. Recovery starts 1.5 s after the last punch and speeds up with rest. Refilled each round. HUD bar under the health bar. |
+| Block durability | `Sports/Boxing/BlockDurability` (one per hand), `BlockResolver.HandInPath` | Perfect block stops 90%, partial 70% (was 95% / 50%). Each hand's block absorbs 40 damage, then breaks: stun 0.5 s. Below half durability the block is 25% less effective. Recovers like stamina; a broken block works again at 25%. Refilled each round. HUD bars L/R BLOCK. |
+| Wind-up stun | `Gestures/WindupDetector`, `BoxingMatch`, `BoxingOpponent` | Player: an unblocked, undodged opponent hit while a hand is winding (pulling back or speeding up) stuns 1.25 s. Opponent: a punch landing during its wind-up stuns it 1.25 s (state Staggered, counters x1.5). |
+
+Shared **stun**: `BoxingMatch.StunPlayer(seconds)` (longest stun wins; no punching, blocking or dodging; "STUNNED!" banner). Details of each mechanic are in "The mechanics in detail".
+Renamed Inspector fields on `Boxing Match`: `Clean Block Leak` / `Partial Block Leak` became `Perfect Block Reduction` / `Partial Block Reduction`, so regenerate the scene or re-enter values.
+`BlockResolver.IsCleanBlock` is now unused. Open questions: do the stamina costs stop spamming without making punching feel bad; do hand raises or arm swings falsely count as winding (use `Log Changes` on `Windup Detector`).
+
 ## Run it
 1. `git pull`, open the project in Unity 6 (6000.0.78f1), URP, Android build target.
 2. Menu **Sports Mayhem → Create Boxing Scene** (creates `Assets/Scenes/Boxing.unity` and the prefabs it needs; scenes are generated, not committed).
@@ -41,13 +54,15 @@ Key files (`Assets/Scripts/`):
 |---|---|
 | Tracking | `Tracking/MediaPipePoseSource` (camera, pose model, face model, pipelined read-back), `PoseTracker`, `PoseFilter`, `PoseFrame`, `PoseRecorder`, `PlaybackPoseSource`, `PoseDebugView` |
 | Calibration | `Calibration/CalibrationController` (flow + pause), `BodyChecks`, `PlayerCalibration`, `LightMeter`, `PlayerPresence`, `PresenceRules` |
-| Gestures | `Gestures/PunchDetector`, `DefenseDetector` |
+| Gestures | `Gestures/PunchDetector`, `DefenseDetector`, `WindupDetector` |
 | Character | `Avatar/CharacterRig` (prefab contract), `PlayerAvatarDriver` (tracking -> character, IK in `TwoBoneIK`) |
 | Boxing | `Sports/Boxing/BoxingMatch`, `BoxingOpponent`, `PunchContact`, `BlockResolver`, `BlockDebugView`, `BoxingHud`, `BoxingFeel` |
 | Shared | `Core/SportCamera`, `Difficulty`, `ProceduralAudio` (all sounds are generated in code) |
 | Editor | `Editor/TrackingSceneBuilder` (scene menus), `PrefabLibrary` (default prefabs), `DefaultModelImport` |
 
 ## The mechanics in detail
+**Stamina** (`PunchStamina`): see "Latest changes" above; tune it in `Boxing Match` -> Stamina.
+
 **Punches** (`PunchDetector`). A hand movement is a punch candidate when the wrist (relative to its shoulder) exceeds 1.4 m/s moving away
 from the shoulder, and ends below 0.7 m/s. Speed is the larger of the 3D speed and the on-screen speed (depth from one camera is unreliable).
 It is accepted only if it also looks like a punch: **straight** = elbow opens 20 degrees or the hand moves 20% of arm length away; **hook / uppercut** =
