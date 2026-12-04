@@ -1,46 +1,67 @@
-# Using your own character models
+# Characters and models
 
-The player's robot and the boxing opponent are built from simple shapes. You can replace any part
-with your own 3D model using a **Character Skin**. Tracking, arm movement and gameplay don't change.
+Every visible model in the game is a prefab:
 
-## 1. Make or get the models
-Model each part as its own object, for example in Blender, or take parts from a bought model:
+| Folder | Contents |
+|---|---|
+| `Assets/Prefabs/Characters` | `PlayerRobot`, `OpponentRobot` |
+| `Assets/Prefabs/Environment` | `BoxingRing`, `TableTennisTable`, `Floor` |
+| `Assets/Prefabs/Props` | `PingPongBall`, `PaddlePlayer`, `PaddleOpponent`, `BounceMarker` |
+| `Assets/Materials/Characters`, `Environment`, `Props`, `Effects` | Their materials (`Effects/AvatarGhost` = see-through player) |
+| `Assets/Models/Characters`, `Environment` | FBX models: the defaults (`PlayerRobot`, `OpponentRobot`, `BoxingRing`, `Floor`) and your own |
+| `Blender/` | Blender sources of the default models, the script that builds them, and preview renders |
 
-| Part | Pivot (origin) | Notes |
-|---|---|---|
-| Head | Base of the neck | Face points **+Z** |
-| Torso | Midpoint between the shoulders | Shoulders about 0.5 m apart; the body hangs below the pivot |
-| Left glove (and optional right glove) | Center of the fist | Knuckles point **+Z**. With no right glove, the left one is mirrored |
-| Upper arm, forearm | The joint the limb starts from (shoulder or elbow) | Exactly **1 unit long along +Y**; the game stretches it to the arm's length |
+The prefabs are created by **Sports Mayhem → Create … Scene** (only what's missing), or recreated with
+**Sports Mayhem → Rebuild Default Prefabs**. Commit them like any other asset.
 
-General rules:
-- **Axes:** +Y up, +Z the way the character faces.
-- **Units:** meters. A head is about 0.3 m.
-- **Rigging:** none needed. Parts are separate pieces that the game moves.
+## Default models
+The default models are built by a script, so they can be regenerated after a change:
 
-**Blender export:** File → Export → FBX, with *Apply Transform* ticked and Forward = **-Z Forward**, Up = **Y Up**. Then check in Unity that the face points along the blue (Z) arrow.
+```
+blender -b --factory-startup -P Blender/build_models.py
+```
 
-## 2. Import into Unity
-1. Drag the `.fbx` files into `Assets/Models/` (create the folder if needed).
-2. Drag each model into the scene once, check its size and direction, adjust if needed, then drag it into
-   `Assets/Models/Prefabs/` to make a **prefab**.
-   - To fix the pivot or direction without re-exporting: put the model inside an empty GameObject, move or rotate
-     the model inside it, and make the empty object the prefab.
+This writes the FBX files into `Assets/Models`, the `.blend` files and previews into `Blender/`. Then run
+**Sports Mayhem → Rebuild Default Prefabs** in Unity. That copies each model into its prefab, adds the
+Character Rig to the robots, and creates the materials (colors and smoothness are set in `PrefabLibrary.cs`,
+keyed by the Blender material name).
 
-## 3. Create the skin
-1. Project window → right-click → **Create → Sports Mayhem → Character Skin**.
-2. Drag your prefabs into its slots. Empty slots keep the built-in robot part.
-3. Use **Part Scale** to make all parts bigger or smaller.
+Movement lives in separate scripts, not in the models:
+- **Player:** the `Player` object's **Player Avatar Driver** moves the model to follow the camera tracking.
+- **Opponent:** the `Opponent` object's **Boxing Opponent** runs the AI and animates the model.
 
-## 4. Use it
-- **Player:** select **Player Robot** in the scene → *Robot Avatar* → **Skin**.
-- **Opponent:** select **Opponent** → *Boxing Opponent* → **Skin** (uses head, torso and gloves).
+## Switching to your own model
+1. Select `Player` (or `Opponent`) in the scene.
+2. Drag your prefab into **Character Prefab**.
 
-Press Play. If something points the wrong way, fix the prefab's rotation (step 2).
+To switch back, drag `PlayerRobot` (or `OpponentRobot`) into that field again.
 
-## Notes
-- **See-through body:** in boxing, the player's body is drawn see-through so it doesn't block the opponent.
-  Change it with *Robot Avatar* → **Body Opacity** (1 = solid). Gloves stay solid.
-- **Colors:** the opponent's gloves glow red before it attacks, which works on any glove model.
-- **Fully rigged characters:** a single skinned humanoid mesh (Mixamo and similar) isn't supported yet. It needs
-  an Animator-based version of the avatar. Ask for it when you have a rigged model ready.
+## Making a character prefab
+The easiest start is to duplicate `PlayerRobot` (Ctrl+D) and replace the meshes inside it with yours.
+Or build one from scratch:
+
+1. Import your model into `Assets/Models/Characters`.
+2. Create an empty root object. Its origin = **midpoint between the shoulders**. Face **+Z**, +Y up, meters.
+3. Inside it, arrange the parts:
+   ```
+   MyCharacter            <- add the Character Rig component here
+     Torso                <- leans/twists; pivot between the shoulders
+       Head               <- turns; pivot at the base of the neck
+     Left Glove           <- pivot at fist center, knuckles +Z (the game turns it to point along the forearm)
+     Right Glove
+     Left Upper Arm       <- optional: empty object, arm mesh inside, 1 unit long along +Y
+     Left Forearm
+     Right Upper Arm
+     Right Forearm
+   ```
+   Gloves and arm objects must be **direct children of the root**. The game positions them every frame.
+4. Add **Character Rig** to the root and drag each part into its slot. Set **Shoulder Width**, **Upper Arm Length**
+   and **Forearm Length** to your model's sizes. Selecting the root shows the shoulders and arm reach as yellow gizmos.
+5. Drag the root into `Assets/Prefabs/Characters` to make it a prefab, then assign it as above.
+
+If a part is missing or wrongly placed, the Console says what's wrong when you press Play.
+
+## Limits
+- Characters are made of separate parts that the game moves. A single skinned, rigged mesh (e.g. from Mixamo)
+  needs a different driver based on Unity's Animator. Ask for it when you have such a model.
+- The opponent's gloves glow red before it attacks; this works with any glove model.

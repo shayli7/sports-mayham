@@ -1,16 +1,15 @@
 using System;
 using SportsMayhem.Avatar;
+using SportsMayhem.Core;
 using SportsMayhem.Gestures;
 using UnityEngine;
 using Random = UnityEngine.Random;
 
 namespace SportsMayhem.Boxing
 {
-    public enum Difficulty { Easy, Normal, Hard }
-
     public enum OpponentAttack { LeftHook, RightHook, Straight }
 
-    public enum HitOutcome { None, Blocked, Hit, Counter, Interrupt, Short }
+    public enum HitOutcome { None, Missed, Blocked, Hit, Counter, Interrupt }
 
     public readonly struct HitResult
     {
@@ -51,16 +50,27 @@ namespace SportsMayhem.Boxing
         [SerializeField] private Tuning normal = new Tuning();
         [SerializeField] private Tuning hard = new Tuning { windUp = 0.6f, thinkTime = new Vector2(0.8f, 1.6f), attackChance = 0.7f, recoverTime = 0.6f, damage = 13f };
 
-        [Header("Range")]
-        [Tooltip("0..1. A straight punch must reach at least this far towards the camera to touch the opponent (hooks and uppercuts are exempt). 0 = no range check.")]
-        [Range(0f, 1f)] [SerializeField] private float minStraightReach = 0.4f;
+        [Header("Damage taken from the player's punches")]
+        [Tooltip("Damage of the weakest punch that still counts.")]
+        [SerializeField] private float minPunchDamage = 2f;
+        [Tooltip("Damage approached by the strongest punches (diminishing returns, never quite reached).")]
+        [SerializeField] private float maxPunchDamage = 12f;
+        [SerializeField] private float hookMultiplier = 1.15f;
+        [SerializeField] private float uppercutMultiplier = 1.3f;
+
+        [Header("Hitboxes (what the player's glove must reach)")]
+        [Tooltip("Head hitbox size in meters (X/Y across, Z front-to-back).")]
+        [SerializeField] private Vector3 headHitbox = new Vector3(0.4f, 0.4f, 0.4f);
+        [Tooltip("Body hitbox size in meters.")]
+        [SerializeField] private Vector3 bodyHitbox = new Vector3(0.6f, 0.55f, 0.4f);
+        [Tooltip("Meters both hitboxes extend towards the player, because depth from one camera is unreliable " +
+                 "(a straight punch often looks shorter than it is).")]
+        [SerializeField] private float hitboxReachTowardsPlayer = 0.9f;
 
         [Header("Look")]
-        [Tooltip("Optional 3D models (head, torso, gloves) replacing the placeholder shapes.")]
-        [SerializeField] private CharacterSkin skin;
-        [SerializeField] private Color bodyColor = new Color(0.25f, 0.22f, 0.3f);
-        [SerializeField] private Color accentColor = new Color(0.65f, 0.2f, 0.9f);
-        [SerializeField] private Color gloveColor = new Color(0.9f, 0.9f, 0.2f);
+        [Tooltip("The opponent's model. Used when this object has no CharacterRig child already.")]
+        [SerializeField] private CharacterRig characterPrefab;
+        [Tooltip("Gloves glow this color while winding up an attack.")]
         [SerializeField] private Color windUpColor = new Color(1f, 0.15f, 0.1f);
 
         public State CurrentState { get; private set; } = State.Inactive;
@@ -79,14 +89,17 @@ namespace SportsMayhem.Boxing
         private float _recentHitTimer;
         private float _extraGuardChance;
 
-        private Transform _body, _head, _leftGlove, _rightGlove;
+        private CharacterRig _rig;
+        private Transform _root, _head, _leftGlove, _rightGlove;
+        private Vector3 _headBase;
         private Renderer[] _leftGloveRenderers, _rightGloveRenderers;
         private Color[] _leftGloveColors, _rightGloveColors;
         private Vector3 _headKick;      // hit reaction offset, springs back to zero
+        private Vector3 _recoil;        // blocked glove bouncing back
+        private bool _recoilLeft;
+        private Vector3 _leftBase, _rightBase; // glove positions before the recoil offset
         private float _bob;
         private float _downAmount;      // 0 standing .. 1 on the floor
-
-        private static readonly Vector3 HeadBase = new Vector3(0f, 0.12f, 0f);
 
         // Glove poses in local space (+z towards the player).
         private static readonly Vector3 GuardLeft = new Vector3(-0.12f, 0.22f, 0.22f);
@@ -98,7 +111,7 @@ namespace SportsMayhem.Boxing
 
         private void Awake()
         {
-            Build();
+            SetUpCharacter();
             SetDifficulty(Difficulty.Normal);
         }
 
@@ -138,14 +151,9 @@ namespace SportsMayhem.Boxing
                     return new HitResult(HitOutcome.None, 0f);
             }
 
-            // Out of range: the arm never got far enough forward (a half-hearted jab doesn't reach).
-            if (punch.type == PunchType.Straight && punch.reach < minStraightReach)
-            {
-                return new HitResult(HitOutcome.Short, 0f);
-            }
-
-            var baseDamage = punch.type == PunchType.Straight ? 7f : punch.type == PunchType.Hook ? 9f : 11f;
-            var damage = baseDamage * punch.power;
+            // Damage from the punch's force (power already has diminishing returns), times the punch type.
+            var typeMultiplier = punch.type == PunchType.Straight ? 1f : punch.type == PunchType.Hook ? hookMultiplier : uppercutMultiplier;
+            var damage = Mathf.Lerp(minPunchDamage, maxPunchDamage, punch.power) * typeMultiplier;
 
             HitResult result;
             if (CurrentState == State.Guarding && punch.target == PunchTarget.Head)
@@ -202,6 +210,7 @@ namespace SportsMayhem.Boxing
 
         private void Update()
         {
+            if (_rig == null) return;
             var dt = Time.deltaTime;
             _stateTime += dt;
             _bob += dt;
@@ -267,6 +276,92 @@ namespace SportsMayhem.Boxing
 
         private float ThinkTime() => Random.Range(_tuning.thinkTime.x, _tuning.thinkTime.y);
 
+        /// <summary>
+        /// A hitbox in world space: center, rotation (aligned with the opponent) and size. The box is stretched
+        /// towards the player by <see cref="hitboxReachTowardsPlayer"/>.
+        /// </summary>
+        public bool GetHitbox(PunchTarget target, out Vector3 center, out Quaternion rotation, out Vector3 size)
+        {
+            rotation = transform.rotation;
+            if (_rig == null)
+            {
+                center = transform.position;
+                size = Vector3.zero;
+                return false;
+            }
+
+            var baseSize = target == PunchTarget.Head ? headHitbox : bodyHitbox;
+            var anchor = target == PunchTarget.Head ? _head.TransformPoint(new Vector3(0f, 0.15f, 0f)) : _rig.torso.TransformPoint(new Vector3(0f, -0.25f, 0f));
+            // Local +Z faces the player: move the center half the extra reach that way.
+            center = anchor + rotation * new Vector3(0f, 0f, hitboxReachTowardsPlayer * 0.5f);
+            size = new Vector3(baseSize.x, baseSize.y, baseSize.z + hitboxReachTowardsPlayer);
+            return true;
+        }
+
+        /// <summary>Which hitbox (if any) contains a world-space point. The head wins if both do.</summary>
+        public bool TryGetHitTarget(Vector3 worldPoint, out PunchTarget target)
+        {
+            foreach (var candidate in new[] { PunchTarget.Head, PunchTarget.Body })
+            {
+                if (!GetHitbox(candidate, out var center, out var rotation, out var size)) break;
+                var local = Quaternion.Inverse(rotation) * (worldPoint - center);
+                if (Mathf.Abs(local.x) <= size.x * 0.5f && Mathf.Abs(local.y) <= size.y * 0.5f && Mathf.Abs(local.z) <= size.z * 0.5f)
+                {
+                    target = candidate;
+                    return true;
+                }
+            }
+            target = PunchTarget.Head;
+            return false;
+        }
+
+        /// <summary>True while an attack is being wound up or thrown.</summary>
+        public bool IsAttacking => CurrentState == State.WindUp || CurrentState == State.Striking;
+
+        /// <summary>0..1 progress of the strike itself.</summary>
+        public float StrikeProgress => CurrentState == State.Striking ? Mathf.Clamp01(_stateTime / Mathf.Max(_stateDuration, 0.01f)) : 0f;
+
+        /// <summary>
+        /// Fills <paramref name="worldPoints"/> with points along the current attack's path (world space),
+        /// from the wind-up position to where it lands. Returns how many were written (0 when not attacking).
+        /// The animation follows exactly this path, so it can be used to check what's in the way.
+        /// </summary>
+        public int GetAttackPath(Vector3[] worldPoints)
+        {
+            if (!IsAttacking || _root == null || worldPoints.Length < 2) return 0;
+            for (var i = 0; i < worldPoints.Length; i++)
+            {
+                worldPoints[i] = _root.TransformPoint(StrikePointLocal(i / (worldPoints.Length - 1f)));
+            }
+            return worldPoints.Length;
+        }
+
+        /// <summary>The player blocked the punch: the glove bounces back.</summary>
+        public void Deflect()
+        {
+            _recoilLeft = PendingAttack == OpponentAttack.LeftHook || PendingAttack == OpponentAttack.Straight;
+            _recoil = new Vector3(0f, 0.08f, -0.35f);
+            _headKick += new Vector3(0f, 0f, -0.04f);
+        }
+
+        /// <summary>Attack path in local space: t = 0 wind-up position, t = 1 just in front of the player's face.</summary>
+        private Vector3 StrikePointLocal(float t)
+        {
+            var attackingLeft = PendingAttack == OpponentAttack.LeftHook || PendingAttack == OpponentAttack.Straight;
+            var from = PendingAttack == OpponentAttack.Straight
+                ? new Vector3(attackingLeft ? -0.15f : 0.15f, 0.15f, -0.15f)
+                : new Vector3(attackingLeft ? -0.45f : 0.45f, 0.15f, -0.05f);
+            var to = new Vector3(attackingLeft ? -0.05f : 0.05f, 0.24f, 0.75f);
+
+            var point = Vector3.Lerp(from, to, t * t);
+            if (PendingAttack != OpponentAttack.Straight)
+            {
+                point.x = Mathf.Lerp(from.x, to.x, t); // hooks swing in from the side
+                point.z = Mathf.Lerp(from.z, to.z, Mathf.Sin(t * Mathf.PI * 0.5f));
+            }
+            return point;
+        }
+
         private void Enter(State state, float duration)
         {
             CurrentState = state;
@@ -276,58 +371,33 @@ namespace SportsMayhem.Boxing
 
         // ---------- Visuals ----------
 
-        private void Build()
+        private void SetUpCharacter()
         {
-            _body = new GameObject("Body").transform;
-            _body.SetParent(transform, false);
+            _rig = GetComponentInChildren<CharacterRig>();
+            if (_rig == null && characterPrefab != null) _rig = Instantiate(characterPrefab, transform, false);
 
-            var scale = skin != null ? skin.partScale : 1f;
-            if (skin != null && skin.torso != null)
+            var problem = _rig == null ? "No character: assign Character Prefab" : _rig.FindProblem();
+            if (problem != null)
             {
-                CharacterSkin.Spawn(skin.torso, _body, "Torso Model", scale);
-            }
-            else
-            {
-                Part(PrimitiveType.Cube, "Chest", _body, new Vector3(0f, -0.25f, 0f), new Vector3(0.5f, 0.5f, 0.32f), bodyColor);
-                Part(PrimitiveType.Cube, "Chest Plate", _body, new Vector3(0f, -0.2f, 0.165f), new Vector3(0.3f, 0.2f, 0.02f), accentColor);
-                Part(PrimitiveType.Cylinder, "Waist", _body, new Vector3(0f, -0.58f, 0f), new Vector3(0.3f, 0.08f, 0.3f), accentColor);
-                Part(PrimitiveType.Sphere, "Left Shoulder", _body, new Vector3(-0.27f, 0f, 0f), Vector3.one * 0.16f, accentColor);
-                Part(PrimitiveType.Sphere, "Right Shoulder", _body, new Vector3(0.27f, 0f, 0f), Vector3.one * 0.16f, accentColor);
+                Debug.LogError($"[{nameof(BoxingOpponent)}] {problem}.", this);
+                enabled = false;
+                return;
             }
 
-            // Head pivot at the base of the neck (same convention as the player's robot and Character Skins).
-            _head = new GameObject("Head").transform;
-            _head.SetParent(_body, false);
-            _head.localPosition = HeadBase;
-            if (skin != null && skin.head != null)
-            {
-                CharacterSkin.Spawn(skin.head, _head, "Head Model", scale);
-            }
-            else
-            {
-                Part(PrimitiveType.Sphere, "Skull", _head, new Vector3(0f, 0.15f, 0f), new Vector3(0.3f, 0.3f, 0.3f), bodyColor);
-                Part(PrimitiveType.Cube, "Eye Bar", _head, new Vector3(0f, 0.17f, 0.13f), new Vector3(0.22f, 0.06f, 0.05f), windUpColor);
-                Part(PrimitiveType.Cube, "Crest", _head, new Vector3(0f, 0.32f, 0f), new Vector3(0.04f, 0.1f, 0.25f), accentColor);
-            }
-
-            _leftGlove = Glove("Left Glove", GuardLeft, skin != null ? skin.leftGlove : null, false, scale);
-            var rightModel = skin != null ? (skin.rightGlove != null ? skin.rightGlove : skin.leftGlove) : null;
-            _rightGlove = Glove("Right Glove", GuardRight, rightModel, skin != null && skin.rightGlove == null && skin.leftGlove != null, scale);
+            _root = _rig.transform;
+            _root.localPosition = Vector3.zero;
+            _root.localRotation = Quaternion.identity;
+            _head = _rig.head;
+            _headBase = _head.localPosition;
+            _leftGlove = _rig.leftGlove;
+            _rightGlove = _rig.rightGlove;
+            _leftGlove.localPosition = _leftBase = GuardLeft;
+            _rightGlove.localPosition = _rightBase = GuardRight;
 
             _leftGloveRenderers = _leftGlove.GetComponentsInChildren<Renderer>();
             _rightGloveRenderers = _rightGlove.GetComponentsInChildren<Renderer>();
             _leftGloveColors = BaseColors(_leftGloveRenderers);
             _rightGloveColors = BaseColors(_rightGloveRenderers);
-        }
-
-        private Transform Glove(string gloveName, Vector3 position, GameObject model, bool mirror, float scale)
-        {
-            var glove = new GameObject(gloveName).transform;
-            glove.SetParent(_body, false);
-            glove.localPosition = position;
-            if (model != null) CharacterSkin.Spawn(model, glove, gloveName + " Model", scale, mirror);
-            else Part(PrimitiveType.Sphere, "Fist", glove, Vector3.zero, new Vector3(0.17f, 0.15f, 0.2f), gloveColor);
-            return glove;
         }
 
         private static Color[] BaseColors(Renderer[] renderers)
@@ -344,19 +414,6 @@ namespace SportsMayhem.Boxing
             {
                 renderers[i].material.color = Color.Lerp(baseColors[i], windUpColor, glow);
             }
-        }
-
-        private static Transform Part(PrimitiveType type, string partName, Transform parent, Vector3 position, Vector3 scale, Color color)
-        {
-            var go = GameObject.CreatePrimitive(type);
-            go.name = partName;
-            Destroy(go.GetComponent<Collider>());
-            var t = go.transform;
-            t.SetParent(parent, false);
-            t.localPosition = position;
-            t.localScale = scale;
-            go.GetComponent<Renderer>().material.color = color;
-            return t;
         }
 
         private void Animate(float dt)
@@ -377,9 +434,7 @@ namespace SportsMayhem.Boxing
                     // Pull the attacking glove back and out; it glows brighter as the strike gets closer.
                     var t = WindUpProgress;
                     glow = t;
-                    var pulled = PendingAttack == OpponentAttack.Straight
-                        ? new Vector3(attackingLeft ? -0.15f : 0.15f, 0.15f, -0.15f)
-                        : new Vector3(attackingLeft ? -0.45f : 0.45f, 0.15f, -0.05f);
+                    var pulled = StrikePointLocal(0f);
                     left = attackingLeft ? Vector3.Lerp(GuardLeft, pulled, t) : GuardLeft;
                     right = attackingLeft ? GuardRight : Vector3.Lerp(GuardRight, pulled, t);
                     break;
@@ -390,16 +445,7 @@ namespace SportsMayhem.Boxing
                     // Glove flies at the player's face (local z ~ distance to the player).
                     var t = Mathf.Clamp01(_stateTime / Mathf.Max(_stateDuration, 0.01f));
                     glow = 1f;
-                    var from = PendingAttack == OpponentAttack.Straight
-                        ? new Vector3(attackingLeft ? -0.15f : 0.15f, 0.15f, -0.15f)
-                        : new Vector3(attackingLeft ? -0.45f : 0.45f, 0.15f, -0.05f);
-                    var to = new Vector3(attackingLeft ? -0.05f : 0.05f, 0.24f, 0.75f); // ends just in front of the player's face
-                    var hit = Vector3.Lerp(from, to, t * t);
-                    if (PendingAttack != OpponentAttack.Straight)
-                    {
-                        hit.x = Mathf.Lerp(from.x, to.x, t); // hooks swing in from the side
-                        hit.z = Mathf.Lerp(from.z, to.z, Mathf.Sin(t * Mathf.PI * 0.5f));
-                    }
+                    var hit = StrikePointLocal(t);
                     left = attackingLeft ? hit : GuardLeft;
                     right = attackingLeft ? GuardRight : hit;
                     break;
@@ -419,23 +465,45 @@ namespace SportsMayhem.Boxing
 
             var speed = CurrentState == State.Striking ? 60f : 14f;
             var k = 1f - Mathf.Exp(-speed * dt);
-            _leftGlove.localPosition = Vector3.Lerp(_leftGlove.localPosition, left, k);
-            _rightGlove.localPosition = Vector3.Lerp(_rightGlove.localPosition, right, k);
+            _leftBase = Vector3.Lerp(_leftBase, left, k);
+            _rightBase = Vector3.Lerp(_rightBase, right, k);
+
+            // A blocked punch bounces back off the player's glove (a fading offset on top of the pose).
+            _recoil = Vector3.Lerp(_recoil, Vector3.zero, 1f - Mathf.Exp(-8f * dt));
+            _leftGlove.localPosition = _leftBase + (_recoilLeft ? _recoil : Vector3.zero);
+            _rightGlove.localPosition = _rightBase + (_recoilLeft ? Vector3.zero : _recoil);
 
             Tint(_leftGloveRenderers, _leftGloveColors, attackingLeft ? glow : 0f);
             Tint(_rightGloveRenderers, _rightGloveColors, attackingLeft ? 0f : glow);
 
             // Hit reaction springs back; idle bob; stagger wobble; knockdown fall.
             _headKick = Vector3.Lerp(_headKick, Vector3.zero, 1f - Mathf.Exp(-8f * dt));
-            _head.localPosition = HeadBase + _headKick;
+            _head.localPosition = _headBase + _headKick;
 
             var down = CurrentState == State.KnockedDown ? 1f : 0f;
             _downAmount = Mathf.MoveTowards(_downAmount, down, dt * (down > _downAmount ? 2f : 1f));
 
             var wobble = CurrentState == State.Staggered ? Mathf.Sin(_stateTime * 12f) * 8f : 0f;
             var bob = CurrentState == State.Inactive || CurrentState == State.KnockedDown ? 0f : Mathf.Sin(_bob * 3f) * 0.02f;
-            _body.localPosition = new Vector3(0f, bob - _downAmount * 0.6f, -_downAmount * 0.3f) + _headKick * 0.3f;
-            _body.localRotation = Quaternion.Euler(-_downAmount * 70f + _headKick.z * 60f, 0f, wobble + _headKick.x * -80f);
+            _root.localPosition = new Vector3(0f, bob - _downAmount * 0.6f, -_downAmount * 0.3f) + _headKick * 0.3f;
+            _root.localRotation = Quaternion.Euler(-_downAmount * 70f + _headKick.z * 60f, 0f, wobble + _headKick.x * -80f);
+
+            // Arms (if the model has them) reach from the shoulders to the gloves.
+            PlaceArm(-1f, _leftGlove, _rig.leftUpperArm, _rig.leftForearm);
+            PlaceArm(+1f, _rightGlove, _rig.rightUpperArm, _rig.rightForearm);
+        }
+
+        private void PlaceArm(float side, Transform glove, Transform upperArm, Transform forearm)
+        {
+            var shoulder = _rig.ShoulderPosition(side, Quaternion.identity);
+            var pole = shoulder + new Vector3(side * 0.25f, -0.3f, -0.1f);
+            var elbow = Avatar.TwoBoneIK.Solve(shoulder, glove.localPosition, _rig.upperArmLength, _rig.forearmLength, pole, out var reached);
+            _rig.PlaceLimb(upperArm, shoulder, elbow);
+            _rig.PlaceLimb(forearm, elbow, reached);
+
+            // The glove points along the forearm, so the cuff and wrist line up with the arm.
+            var forearmDirection = reached - elbow;
+            if (forearmDirection.sqrMagnitude > 1e-6f) glove.localRotation = Quaternion.LookRotation(forearmDirection.normalized, Vector3.up);
         }
     }
 }

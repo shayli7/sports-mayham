@@ -18,6 +18,15 @@ namespace SportsMayhem.Calibration
         public enum State { Framing, TPose, Punch, Playing }
 
         [SerializeField] private PoseTracker tracker;
+        [Tooltip("Tells calibration when the light is too dim. Found or added automatically when empty.")]
+        [SerializeField] private LightMeter lightMeter;
+        [Tooltip("Checks the player's face is in the picture. Found or added automatically when empty.")]
+        [SerializeField] private PlayerPresence presence;
+        [Tooltip("When the player leaves the picture, the game stops, and once they are back they recalibrate before it continues.")]
+        [SerializeField] private bool recalibrateAfterFaceLoss = true;
+        [Tooltip("The 'make a T' step measures your arms and is only needed once. Later recalibrations (after leaving the picture, or the " +
+                 "Recalibrate button) only ask you to get back in position, so play keeps flowing. Turn off to measure every time.")]
+        [SerializeField] private bool tPoseOnlyFirstTime = true;
         [Tooltip("Skip calibration on start when this device already has a saved calibration.")]
         [SerializeField] private bool useSavedCalibration = true;
         [SerializeField] private BodyChecks.Limits limits = new BodyChecks.Limits();
@@ -42,15 +51,33 @@ namespace SportsMayhem.Calibration
         public bool IsPaused { get; private set; }
         public FramingIssue CurrentIssue { get; private set; } = FramingIssue.NoPerson;
 
+        /// <summary>The light level from the <see cref="LightMeter"/> (Unknown when there is none).</summary>
+        public LightLevel Light => lightMeter != null ? lightMeter.Level : LightLevel.Unknown;
+
+        /// <summary>Why the player's face isn't counted as in the picture (None when it is, or when the face check is off).</summary>
+        private FramingIssue PresenceIssue => presence != null ? presence.Issue : FramingIssue.None;
+
+        private static bool IsFaceIssue(FramingIssue issue) => issue == FramingIssue.FaceNotFound || issue == FramingIssue.FaceCutOff;
+
+        /// <summary>True while the game is stopped because the player left the picture.</summary>
+        public bool PausedForFace => IsPaused && _faceLost;
+
+        private bool _faceLost;
+        private bool _includeTPose = true;
+
+        // While getting in position we also note where the player stands (used when the T-pose is skipped).
+        private int _frameSamples;
+        private Vector2 _frameCenter;
+        private float _frameWidth;
+
+        private bool LightBlocks => Light == LightLevel.Dim || Light == LightLevel.TooDark;
+
         public event Action CalibrationCompleted;
         public event Action<bool> PausedChanged;
 
         private float _holdTimer;
         private float _issueTimer;
         private float _goodTimer;
-        private float _brightness = -1f;
-        private float _brightnessTimer;
-        private Color32[] _pixelBuffer;
 
         // T-pose measurement accumulators.
         private int _samples;
@@ -64,45 +91,96 @@ namespace SportsMayhem.Calibration
         private float _sumPunchUpper, _sumPunchFore;
 
         private Texture2D _white;
-        private GUIStyle _titleStyle, _textStyle, _buttonStyle;
+        private GUIStyle _titleStyle, _textStyle, _buttonStyle, _smallStyle;
 
         private void Start()
         {
             _white = Texture2D.whiteTexture;
-            if (useSavedCalibration && PlayerCalibration.Current.isCalibrated) EnterPlaying();
-            else BeginCalibration();
+            if (lightMeter == null) lightMeter = GetComponent<LightMeter>();
+            if (lightMeter == null && tracker != null)
+            {
+                // Scenes built before the light meter existed: add it here so they work without being rebuilt.
+                lightMeter = tracker.gameObject.AddComponent<LightMeter>();
+                lightMeter.Initialize(tracker);
+            }
+            if (presence == null) presence = GetComponent<PlayerPresence>();
+            if (presence == null && tracker != null)
+            {
+                presence = tracker.gameObject.AddComponent<PlayerPresence>();
+                presence.Initialize(tracker);
+            }
+            if (useSavedCalibration && PlayerCalibration.Current.isCalibrated)
+            {
+                EnterPlaying();
+            }
+            else
+            {
+                BeginCalibration();
+                _includeTPose = true; // starting without a saved calibration (or asked to calibrate at start): measure the arms
+            }
         }
 
         public void BeginCalibration()
         {
-            SetPaused(false);
+            // Recalibrating in the middle of a game keeps the game frozen until it is done.
+            SetPaused(CurrentState == State.Playing);
             CurrentState = State.Framing;
             _holdTimer = 0f;
             _pending = null;
+            _faceLost = false;
+
+            // The arms only need measuring once; after that, getting back in position is enough.
+            _includeTPose = !tPoseOnlyFirstTime || !PlayerCalibration.Current.isCalibrated;
+            ResetFramingSamples();
         }
 
         private void Update()
         {
             if (tracker == null) return;
             var dt = Time.unscaledDeltaTime;
-            UpdateBrightness(dt);
+            var light = Light;
 
             var pose = tracker.Current;
             switch (CurrentState)
             {
                 case State.Framing:
-                    CurrentIssue = BodyChecks.CheckFraming(pose, limits, _brightness);
-                    _holdTimer = CurrentIssue == FramingIssue.None ? _holdTimer + dt : 0f;
+                    CurrentIssue = BodyChecks.CheckFraming(pose, limits, light);
+                    // The face check comes before the body checks (but after the light, which it depends on).
+                    if (PresenceIssue != FramingIssue.None && CurrentIssue != FramingIssue.TooDim && CurrentIssue != FramingIssue.TooDark)
+                    {
+                        CurrentIssue = PresenceIssue;
+                    }
+                    if (CurrentIssue == FramingIssue.None)
+                    {
+                        _holdTimer += dt;
+                        _frameSamples++;
+                        _frameCenter += BodyChecks.ShoulderCenter(pose);
+                        _frameWidth += BodyChecks.ScreenShoulderWidth(pose);
+                    }
+                    else
+                    {
+                        _holdTimer = 0f;
+                        ResetFramingSamples();
+                    }
+
                     if (_holdTimer >= framingHoldTime)
                     {
-                        CurrentState = State.TPose;
-                        _holdTimer = 0f;
-                        ResetSamples();
+                        if (_includeTPose)
+                        {
+                            CurrentState = State.TPose;
+                            _holdTimer = 0f;
+                            ResetSamples();
+                        }
+                        else
+                        {
+                            FinishQuickRecalibration();
+                        }
                     }
                     break;
 
                 case State.TPose:
-                    CurrentIssue = BodyChecks.CheckTracking(pose, limits, _brightness);
+                    CurrentIssue = light == LightLevel.Dim ? FramingIssue.TooDim : BodyChecks.CheckTracking(pose, limits, light);
+                    if (CurrentIssue == FramingIssue.None) CurrentIssue = PresenceIssue;
                     if (CurrentIssue == FramingIssue.None && BodyChecks.IsTPose(pose, limits.minVisibility))
                     {
                         _holdTimer += dt;
@@ -117,7 +195,8 @@ namespace SportsMayhem.Calibration
                     break;
 
                 case State.Punch:
-                    CurrentIssue = BodyChecks.CheckTracking(pose, limits, _brightness);
+                    CurrentIssue = light == LightLevel.Dim ? FramingIssue.TooDim : BodyChecks.CheckTracking(pose, limits, light);
+                    if (CurrentIssue == FramingIssue.None) CurrentIssue = PresenceIssue;
                     if (CurrentIssue == FramingIssue.None && TryAddPunchSample(pose))
                     {
                         _holdTimer += dt;
@@ -138,18 +217,32 @@ namespace SportsMayhem.Calibration
 
         private void UpdatePause(PoseFrame pose, float dt)
         {
-            CurrentIssue = BodyChecks.CheckTracking(pose, limits, _brightness);
-            if (CurrentIssue != FramingIssue.None)
+            // During play only really dark light pauses the game; dim light is only a calibration matter.
+            var issue = BodyChecks.CheckTracking(pose, limits, Light);
+            if (issue == FramingIssue.None) issue = PresenceIssue;
+            CurrentIssue = issue;
+            var faceIssue = IsFaceIssue(issue);
+
+            if (issue != FramingIssue.None)
             {
                 _goodTimer = 0f;
                 _issueTimer += dt;
-                if (!IsPaused && _issueTimer >= pauseAfter) SetPaused(true);
+                // A lost face stops the game right away: PlayerPresence has already waited out short gaps.
+                if (!IsPaused && _issueTimer >= (faceIssue ? 0f : pauseAfter)) SetPaused(true);
+                if (faceIssue && IsPaused) _faceLost = true;
             }
             else
             {
                 _issueTimer = 0f;
                 _goodTimer += dt;
-                if (IsPaused && _goodTimer >= resumeAfter) SetPaused(false);
+                if (!IsPaused) _faceLost = false;
+                else if (_goodTimer >= resumeAfter)
+                {
+                    // Back in view. After leaving the picture the player has probably moved, so they recalibrate first.
+                    if (_faceLost && recalibrateAfterFaceLoss) BeginCalibration();
+                    else SetPaused(false);
+                    _faceLost = false;
+                }
             }
         }
 
@@ -191,6 +284,43 @@ namespace SportsMayhem.Calibration
                 _sumForeRatio += 0.5f * (ArmReach.Bone2D(pose, PoseJoint.LeftElbow, PoseJoint.LeftWrist, aspect) +
                                          ArmReach.Bone2D(pose, PoseJoint.RightElbow, PoseJoint.RightWrist, aspect)) / shoulder2D;
             }
+        }
+
+        private void ResetFramingSamples()
+        {
+            _frameSamples = 0;
+            _frameCenter = Vector2.zero;
+            _frameWidth = 0f;
+        }
+
+        /// <summary>
+        /// Recalibration without the T-pose: keeps the measured arms and only updates where the player stands
+        /// (so the character is centered on them again), then play continues.
+        /// </summary>
+        private void FinishQuickRecalibration()
+        {
+            var previous = PlayerCalibration.Current;
+            if (_frameSamples > 0)
+            {
+                var n = (float)_frameSamples;
+                PlayerCalibration.Save(new PlayerCalibration
+                {
+                    isCalibrated = previous.isCalibrated,
+                    shoulderWidth = previous.shoulderWidth,
+                    upperArmLength = previous.upperArmLength,
+                    forearmLength = previous.forearmLength,
+                    // Keep the depth measurements from the first-time T-pose and punch steps.
+                    upperArmScreenRatio = previous.upperArmScreenRatio,
+                    forearmScreenRatio = previous.forearmScreenRatio,
+                    upperArmTowardsRatio = previous.upperArmTowardsRatio,
+                    forearmTowardsRatio = previous.forearmTowardsRatio,
+                    hasReachCalibration = previous.hasReachCalibration,
+                    screenShoulderWidth = _frameWidth / n,
+                    screenCenter = _frameCenter / n,
+                });
+            }
+            EnterPlaying();
+            CalibrationCompleted?.Invoke();
         }
 
         private void FinishCalibration()
@@ -285,34 +415,6 @@ namespace SportsMayhem.Calibration
             SetPaused(false);
         }
 
-        private void UpdateBrightness(float dt)
-        {
-            var camera = tracker.LiveSource != null ? tracker.LiveSource.CameraTexture : null;
-            if (camera == null || camera.width <= 16)
-            {
-                _brightness = -1f;
-                return;
-            }
-
-            _brightnessTimer -= dt;
-            if (_brightnessTimer > 0f) return;
-            _brightnessTimer = 0.5f;
-
-            var count = camera.width * camera.height;
-            if (_pixelBuffer == null || _pixelBuffer.Length != count) _pixelBuffer = new Color32[count];
-            camera.GetPixels32(_pixelBuffer);
-
-            long sum = 0;
-            var sampled = 0;
-            for (var i = 0; i < count; i += 97) // a sparse sample is plenty for an average
-            {
-                var c = _pixelBuffer[i];
-                sum += (c.r * 299 + c.g * 587 + c.b * 114) / 1000;
-                sampled++;
-            }
-            _brightness = sampled > 0 ? sum / (255f * sampled) : -1f;
-        }
-
         private void OnDisable()
         {
             if (IsPaused && freezeTimeWhenPaused) Time.timeScale = 1f;
@@ -330,7 +432,7 @@ namespace SportsMayhem.Calibration
                 case State.Framing:
                     DrawGuideBox(CurrentIssue == FramingIssue.None ? Color.green : Color.white);
                     DrawBodyDots(tracker.Current);
-                    DrawPanel("Step 1 of 3: Get in position", BodyChecks.Describe(CurrentIssue), _holdTimer / framingHoldTime);
+                    DrawLightStatus(DrawPanel(_includeTPose ? "Step 1 of 3: Get in position" : "Get back in position", BodyChecks.Describe(CurrentIssue), _holdTimer / framingHoldTime));
                     DrawSkipButton();
                     break;
 
@@ -339,7 +441,7 @@ namespace SportsMayhem.Calibration
                     var hint = CurrentIssue != FramingIssue.None
                         ? BodyChecks.Describe(CurrentIssue)
                         : "Hold both arms straight out to the sides, at shoulder height";
-                    DrawPanel("Step 2 of 3: Make a T", hint, _holdTimer / tPoseHoldTime);
+                    DrawLightStatus(DrawPanel("Step 2 of 3: Make a T", hint, _holdTimer / tPoseHoldTime));
                     DrawSkipButton();
                     break;
 
@@ -348,14 +450,25 @@ namespace SportsMayhem.Calibration
                     var punchHint = CurrentIssue != FramingIssue.None
                         ? BodyChecks.Describe(CurrentIssue)
                         : "Reach one arm straight out at the screen and hold it there";
-                    DrawPanel("Step 3 of 3: Punch at the screen", punchHint, _holdTimer / punchHoldTime);
+                    DrawLightStatus(DrawPanel("Step 3 of 3: Punch at the screen", punchHint, _holdTimer / punchHoldTime));
                     DrawSkipButton();
                     break;
 
                 case State.Playing:
                     if (IsPaused)
                     {
-                        DrawPanel("Paused", BodyChecks.Describe(CurrentIssue), _goodTimer / resumeAfter);
+                        if (_faceLost)
+                        {
+                            DrawFaceBox();
+                            var text = CurrentIssue != FramingIssue.None
+                                ? BodyChecks.Describe(CurrentIssue) + "\nThen a quick position check, and the game continues."
+                                : "Got you. One quick position check...";
+                            DrawPanel("You're out of frame: game stopped", text, _goodTimer / resumeAfter);
+                        }
+                        else
+                        {
+                            DrawPanel("Paused", BodyChecks.Describe(CurrentIssue), _goodTimer / resumeAfter);
+                        }
                     }
                     else
                     {
@@ -378,7 +491,7 @@ namespace SportsMayhem.Calibration
             _buttonStyle.fontSize = Mathf.RoundToInt(size * 0.6f);
         }
 
-        private void DrawPanel(string title, string text, float progress)
+        private Rect DrawPanel(string title, string text, float progress)
         {
             var w = UnityEngine.Screen.width * 0.6f;
             var h = _titleStyle.fontSize * 4.2f;
@@ -392,10 +505,45 @@ namespace SportsMayhem.Calibration
             DrawRect(bar, new Color(1f, 1f, 1f, 0.2f));
             bar.width *= Mathf.Clamp01(progress);
             DrawRect(bar, new Color(0.3f, 1f, 0.4f, 0.9f));
+            return rect;
         }
+
+        /// <summary>Light meter under the instruction panel: a bar, the verdict and the numbers behind it.</summary>
+        private void DrawLightStatus(Rect panel)
+        {
+            if (lightMeter == null || lightMeter.Level == LightLevel.Unknown) return;
+
+            var level = lightMeter.Level;
+            var color = level == LightLevel.Good ? new Color(0.3f, 1f, 0.4f) : level == LightLevel.Dim ? new Color(1f, 0.8f, 0.2f) : new Color(1f, 0.3f, 0.3f);
+            var verdict = level == LightLevel.Good ? "Good" : level == LightLevel.Dim ? "Dim: turn up the lights" : "Too dark: turn on the lights";
+
+            var h = _textStyle.fontSize * 2.6f;
+            var rect = new Rect(panel.x, panel.yMax + 8f, panel.width, h);
+            DrawRect(rect, new Color(0f, 0f, 0f, 0.55f));
+
+            var previous = _textStyle.normal.textColor;
+            _textStyle.normal.textColor = color;
+            GUI.Label(new Rect(rect.x + 16f, rect.y + 2f, rect.width - 32f, h * 0.5f), $"Lighting: {verdict}", _textStyle);
+            _textStyle.normal.textColor = previous;
+
+            var bar = new Rect(rect.x + 24f, rect.y + h * 0.58f, rect.width * 0.5f - 24f, h * 0.14f);
+            DrawRect(bar, new Color(1f, 1f, 1f, 0.2f));
+            bar.width *= Mathf.Clamp01(lightMeter.Score);
+            DrawRect(bar, color);
+
+            var details = $"brightness {Percent(lightMeter.Brightness)}   camera {(lightMeter.CameraFps >= 0f ? lightMeter.CameraFps.ToString("F0") + " FPS" : "-")}";
+            if (lightMeter.Lux >= 0f) details += $"   {lightMeter.Lux:F0} lux";
+            _smallStyle ??= new GUIStyle(_textStyle) { alignment = TextAnchor.MiddleRight };
+            _smallStyle.fontSize = Mathf.RoundToInt(_textStyle.fontSize * 0.6f);
+            GUI.Label(new Rect(rect.x + rect.width * 0.5f, rect.y + h * 0.5f, rect.width * 0.5f - 16f, h * 0.4f), details, _smallStyle);
+        }
+
+        private static string Percent(float value) => value >= 0f ? Mathf.RoundToInt(value * 100f) + "%" : "-";
 
         private void DrawSkipButton()
         {
+            // Skipping would get around the light and face checks, so it only shows once both are fine.
+            if (LightBlocks || PresenceIssue != FramingIssue.None) return;
             var size = _buttonStyle.fontSize;
             var rect = new Rect(UnityEngine.Screen.width - size * 7f - 16f, UnityEngine.Screen.height - size * 2.2f - 16f, size * 7f, size * 2.2f);
             if (CurrentState == State.Punch)
@@ -419,8 +567,25 @@ namespace SportsMayhem.Calibration
             DrawRect(new Rect(box.xMax - t, box.y, t, box.height), color);
         }
 
+        /// <summary>The face the detector found: green when it counts as yours, yellow when it doesn't.</summary>
+        private void DrawFaceBox()
+        {
+            if (presence == null || !presence.Active || !presence.HasFaceBox) return;
+            var face = presence.FaceBox;
+            var min = ToGui(new Vector2(face.xMin, face.yMax));
+            var max = ToGui(new Vector2(face.xMax, face.yMin));
+            var box = Rect.MinMaxRect(min.x, min.y, max.x, max.y);
+            var color = presence.LastVerdict == FaceVerdict.Good ? new Color(0.3f, 1f, 0.4f) : new Color(1f, 0.8f, 0.2f);
+            const float t = 3f;
+            DrawRect(new Rect(box.x, box.y, box.width, t), color);
+            DrawRect(new Rect(box.x, box.yMax - t, box.width, t), color);
+            DrawRect(new Rect(box.x, box.y, t, box.height), color);
+            DrawRect(new Rect(box.xMax - t, box.y, t, box.height), color);
+        }
+
         private void DrawBodyDots(PoseFrame pose)
         {
+            DrawFaceBox();
             if (!pose.hasPose) return;
             DrawDot(pose, PoseJoint.Nose, Color.white);
             DrawDot(pose, PoseJoint.LeftShoulder, new Color(0.25f, 0.55f, 1f));

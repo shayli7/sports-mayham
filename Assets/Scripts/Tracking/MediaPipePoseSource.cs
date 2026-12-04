@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Collections.Generic;
 using System.Diagnostics;
 using Mediapipe.Tasks.Vision.PoseLandmarker;
 using Mediapipe.Unity;
@@ -10,6 +11,9 @@ using Debug = UnityEngine.Debug;
 using MpImage = Mediapipe.Image;
 using MpDelegate = Mediapipe.Tasks.Core.BaseOptions.Delegate;
 using MpRunningMode = Mediapipe.Tasks.Vision.Core.RunningMode;
+using FaceDetectionResult = Mediapipe.Tasks.Components.Containers.DetectionResult;
+using MpFaceDetector = Mediapipe.Tasks.Vision.FaceDetector.FaceDetector;
+using MpFaceDetectorOptions = Mediapipe.Tasks.Vision.FaceDetector.FaceDetectorOptions;
 #if UNITY_ANDROID
 using UnityEngine.Android;
 #endif
@@ -42,6 +46,17 @@ namespace SportsMayhem.Tracking
         [Tooltip("Requested camera resolution. Lower is faster; the model only needs about 256 px.")]
         [SerializeField] private Vector2Int requestedResolution = new Vector2Int(640, 480);
         [SerializeField] private int requestedFps = 30;
+        [Tooltip("Camera images that may be read back from the GPU at the same time. Reading takes several frames; " +
+                 "doing one at a time caps tracking FPS far below the camera's FPS.")]
+        [Range(1, 6)] [SerializeField] private int framesInFlight = 3;
+
+        [Header("Face check")]
+        [Tooltip("blaze_face_short_range.bytes from the MediaPipe package. It finds faces (it doesn't identify anyone) so the game can " +
+                 "tell whether the player's face is really in the picture. Empty = no face check.")]
+        [SerializeField] private TextAsset faceModel;
+        [Tooltip("Seconds between face checks. The face model runs on a few camera images per second, not on every one, to save speed.")]
+        [SerializeField] private float faceCheckInterval = 0.25f;
+        [Range(0.1f, 1f)] [SerializeField] private float minFaceConfidence = 0.5f;
 
         [Header("Detection")]
         [Range(0f, 1f)] [SerializeField] private float minPoseDetectionConfidence = 0.5f;
@@ -57,6 +72,39 @@ namespace SportsMayhem.Tracking
         public WebCamTexture CameraTexture => _webCam;
         public override string Status => _status;
 
+        /// <summary>How fast each step of the tracking pipeline runs (updated once a second). For diagnosing low tracking FPS.</summary>
+        public struct PipelineStats
+        {
+            /// <summary>New camera images per second. Webcams drop to 10-15 in dim light.</summary>
+            public float cameraFps;
+            /// <summary>Camera images handed to the model per second (limited by reading frames back from the GPU).</summary>
+            public float submittedFps;
+            /// <summary>Results coming back from the model per second (the real tracking FPS).</summary>
+            public float resultFps;
+            /// <summary>Milliseconds from handing an image to the model until its result arrives.</summary>
+            public float modelMs;
+            /// <summary>Milliseconds spent waiting for a camera image to be read back from the GPU.</summary>
+            public float readbackMs;
+        }
+
+        /// <summary>The most faces reported at once.</summary>
+        public const int MaxFaces = 4;
+
+        /// <summary>True when the face model is loaded and running.</summary>
+        public bool FaceDetectorRunning => _faceDetector != null;
+        /// <summary>Faces found in the latest face result.</summary>
+        public int FaceCount { get; private set; }
+        /// <summary>Goes up by one every time a new face result arrives (even one with no faces).</summary>
+        public int FaceResultId { get; private set; }
+        public FaceBox GetFace(int index) => _faces[index];
+
+        public PipelineStats Stats => _stats;
+        private PipelineStats _stats;
+        private int _cameraFrames, _submitted, _results;
+        private float _statsTimer;
+        private volatile float _modelMs;
+        private float _readbackMs;
+
         // Camera image -> MediaPipe -> callback (MediaPipe's thread) -> _pending -> Update (main thread) -> Emit.
         private readonly object _lock = new object();
         private readonly RawPose _pending = new RawPose();
@@ -65,6 +113,17 @@ namespace SportsMayhem.Tracking
         private int _pendingVersion;
         private int _consumedVersion;
         private volatile int _submittedRotation;
+
+        // Face detector: runs on a few images per second; results arrive on MediaPipe's thread and are handed over like the pose.
+        private MpFaceDetector _faceDetector;
+        private readonly object _faceLock = new object();
+        private readonly float[] _pendingFace = new float[MaxFaces * 5]; // per face: left, top, right, bottom (0..1 of the image), score
+        private readonly float[] _workingFace = new float[MaxFaces * 5];
+        private readonly FaceBox[] _faces = new FaceBox[MaxFaces];
+        private int _pendingFaceCount, _pendingFaceRotation, _pendingFaceVersion, _consumedFaceVersion;
+        private volatile int _faceImageWidth = 1, _faceImageHeight = 1, _faceRotation;
+        private long _lastFaceTimestampMs = -1;
+        private float _nextFaceTime;
 
         private readonly Stopwatch _clock = new Stopwatch();
         private long _lastTimestampMs = -1;
@@ -93,6 +152,22 @@ namespace SportsMayhem.Tracking
                 System.Array.Copy(o.visibility, visibility, PoseJoints.Count);
             }
         }
+
+#if UNITY_EDITOR
+        // In the Editor, find the face model by itself, so scenes made before the face check existed pick it up.
+        private void OnValidate()
+        {
+            if (faceModel != null) return;
+            foreach (var guid in UnityEditor.AssetDatabase.FindAssets("blaze_face_short_range"))
+            {
+                var path = UnityEditor.AssetDatabase.GUIDToAssetPath(guid);
+                if (System.IO.Path.GetFileName(path) != "blaze_face_short_range.bytes") continue;
+                faceModel = UnityEditor.AssetDatabase.LoadAssetAtPath<TextAsset>(path);
+                UnityEditor.EditorUtility.SetDirty(this);
+                return;
+            }
+        }
+#endif
 
         private IEnumerator Start()
         {
@@ -154,6 +229,7 @@ namespace SportsMayhem.Tracking
             _landmarker = PoseLandmarker.CreateFromOptions(options, delegateType == MpDelegate.GPU ? GpuManager.GpuResources : null);
             _framePool = new TextureFramePool(_webCam.width, _webCam.height, TextureFormat.RGBA32, 10);
             _clock.Restart();
+            CreateFaceDetector(delegateType);
 
             _status = $"Tracking ({quality}, {delegateType}, {_webCam.width}x{_webCam.height}, rot {_webCam.videoRotationAngle})";
             Debug.Log($"[{nameof(MediaPipePoseSource)}] {_status}");
@@ -161,51 +237,183 @@ namespace SportsMayhem.Tracking
             yield return RunLoop();
         }
 
+        private struct InFlight
+        {
+            public TextureFrame frame;
+            public AsyncGPUReadbackRequest request;
+            public int rotation;
+            public float startTime;
+        }
+
+        private readonly Queue<InFlight> _inFlight = new Queue<InFlight>();
+        private bool _cameraUpdated; // a new camera image arrived and hasn't been picked up yet
+
+        /// <summary>
+        /// Pipeline: a new camera image starts a GPU read-back (several frames long); finished read-backs are
+        /// handed to the model, oldest first. Several read-backs run at once so the delay doesn't limit the FPS.
+        /// </summary>
+        private void CreateFaceDetector(MpDelegate delegateType)
+        {
+            if (faceModel == null)
+            {
+                Debug.LogWarning($"[{nameof(MediaPipePoseSource)}] No face model assigned: the face check is off. " +
+                                 "Drag blaze_face_short_range.bytes into 'Face Model'.");
+                return;
+            }
+
+            try
+            {
+                var options = new MpFaceDetectorOptions(
+                    new Mediapipe.Tasks.Core.BaseOptions(delegateType, modelAssetBuffer: faceModel.bytes),
+                    runningMode: MpRunningMode.LIVE_STREAM,
+                    minDetectionConfidence: minFaceConfidence,
+                    minSuppressionThreshold: 0.3f,
+                    numFaces: MaxFaces,
+                    resultCallback: OnFaceResult);
+                _faceDetector = MpFaceDetector.CreateFromOptions(options, delegateType == MpDelegate.GPU ? GpuManager.GpuResources : null);
+            }
+            catch (System.Exception e)
+            {
+                _faceDetector = null;
+                Debug.LogWarning($"[{nameof(MediaPipePoseSource)}] The face detector could not start, so the face check is off: {e.Message}");
+            }
+        }
+
         private IEnumerator RunLoop()
         {
-            AsyncGPUReadbackRequest request = default;
-            var waitForReadback = new WaitUntil(() => request.done);
-            var waitForEndOfFrame = new WaitForEndOfFrame();
             var processingOptions = new Mediapipe.Tasks.Vision.Core.ImageProcessingOptions(rotationDegrees: 0);
 
             while (_landmarker != null)
             {
-                if (_webCam == null || !_webCam.isPlaying || !_webCam.didUpdateThisFrame)
+                // 1. Start reading the newest camera image (never an old one: skipping ahead keeps latency low).
+                if (_cameraUpdated && _webCam != null && _webCam.isPlaying && _inFlight.Count < framesInFlight &&
+                    _framePool.TryGetTextureFrame(out var textureFrame))
                 {
-                    yield return null;
-                    continue;
+                    _cameraUpdated = false;
+
+                    // Always mirror the image (selfie view) so it matches what the player sees.
+                    var rotation = (RotationAngle)_webCam.videoRotationAngle;
+                    var flips = ImageTransformationOptions.Build(true, _webCam.videoVerticallyMirrored, rotation);
+                    _inFlight.Enqueue(new InFlight
+                    {
+                        frame = textureFrame,
+                        request = textureFrame.ReadTextureAsync(_webCam, flips.flipHorizontally, flips.flipVertically),
+                        rotation = (int)rotation,
+                        startTime = Time.realtimeSinceStartup,
+                    });
                 }
 
-                if (!_framePool.TryGetTextureFrame(out var textureFrame))
+                // 2. Give finished read-backs to the model, in order.
+                while (_inFlight.Count > 0 && _inFlight.Peek().request.done && _landmarker != null)
                 {
-                    yield return waitForEndOfFrame;
-                    continue;
+                    var item = _inFlight.Dequeue();
+                    _readbackMs = Mathf.Lerp(_readbackMs, (Time.realtimeSinceStartup - item.startTime) * 1000f, 0.1f);
+
+                    if (item.request.hasError)
+                    {
+                        item.frame.Release();
+                        continue;
+                    }
+
+                    var image = item.frame.BuildCPUImage();
+
+                    // Every so often the same picture also goes to the face detector (its own Image object over the same pixels).
+                    var checkFace = _faceDetector != null && Time.realtimeSinceStartup >= _nextFaceTime;
+                    var faceImage = checkFace ? item.frame.BuildCPUImage() : null;
+                    item.frame.Release();
+
+                    // MediaPipe requires strictly increasing timestamps.
+                    var timestamp = _clock.ElapsedMilliseconds;
+                    if (timestamp <= _lastTimestampMs) timestamp = _lastTimestampMs + 1;
+                    _lastTimestampMs = timestamp;
+
+                    _submittedRotation = item.rotation;
+                    _landmarker.DetectAsync(image, timestamp, processingOptions);
+                    _submitted++;
+
+                    if (checkFace) SubmitFace(faceImage, item.rotation, timestamp, processingOptions);
                 }
 
-                // Always mirror the image (selfie view) so it matches what the player sees.
-                var rotation = (RotationAngle)_webCam.videoRotationAngle;
-                var flips = ImageTransformationOptions.Build(true, _webCam.videoVerticallyMirrored, rotation);
-
-                request = textureFrame.ReadTextureAsync(_webCam, flips.flipHorizontally, flips.flipVertically);
-                yield return waitForReadback;
-
-                if (request.hasError || _landmarker == null)
-                {
-                    textureFrame.Release();
-                    continue;
-                }
-
-                var image = textureFrame.BuildCPUImage();
-                textureFrame.Release();
-
-                // MediaPipe requires strictly increasing timestamps.
-                var timestamp = _clock.ElapsedMilliseconds;
-                if (timestamp <= _lastTimestampMs) timestamp = _lastTimestampMs + 1;
-                _lastTimestampMs = timestamp;
-
-                _submittedRotation = (int)rotation;
-                _landmarker.DetectAsync(image, timestamp, processingOptions);
+                yield return null;
             }
+        }
+
+        private void SubmitFace(MpImage faceImage, int rotation, long timestamp, Mediapipe.Tasks.Vision.Core.ImageProcessingOptions processingOptions)
+        {
+            _nextFaceTime = Time.realtimeSinceStartup + faceCheckInterval;
+            if (timestamp <= _lastFaceTimestampMs) timestamp = _lastFaceTimestampMs + 1;
+            _lastFaceTimestampMs = timestamp;
+
+            _faceImageWidth = Mathf.Max(_webCam.width, 1);
+            _faceImageHeight = Mathf.Max(_webCam.height, 1);
+            _faceRotation = rotation;
+            try
+            {
+                _faceDetector.DetectAsync(faceImage, timestamp, processingOptions);
+            }
+            catch (System.Exception e)
+            {
+                Debug.LogWarning($"[{nameof(MediaPipePoseSource)}] Face check failed: {e.Message}");
+            }
+        }
+
+        // Called on MediaPipe's thread. Boxes are in pixels of the image that was sent; keep them as fractions.
+        private void OnFaceResult(FaceDetectionResult result, MpImage image, long timestampMs)
+        {
+            lock (_faceLock)
+            {
+                var width = (float)_faceImageWidth;
+                var height = (float)_faceImageHeight;
+                var count = 0;
+                if (result.detections != null)
+                {
+                    foreach (var detection in result.detections)
+                    {
+                        if (count >= MaxFaces) break;
+                        var score = detection.categories != null && detection.categories.Count > 0 ? detection.categories[0].score : 1f;
+                        if (score < minFaceConfidence) continue;
+
+                        var box = detection.boundingBox;
+                        var o = count * 5;
+                        _pendingFace[o] = box.left / width;
+                        _pendingFace[o + 1] = box.top / height;
+                        _pendingFace[o + 2] = box.right / width;
+                        _pendingFace[o + 3] = box.bottom / height;
+                        _pendingFace[o + 4] = score;
+                        count++;
+                    }
+                }
+                _pendingFaceCount = count;
+                _pendingFaceRotation = _faceRotation;
+                _pendingFaceVersion++;
+            }
+        }
+
+        /// <summary>Turns the latest face boxes into the same upright, mirrored screen space as the pose.</summary>
+        private void UpdateFaces()
+        {
+            int count, rotation;
+            lock (_faceLock)
+            {
+                if (_pendingFaceVersion == _consumedFaceVersion) return;
+                _consumedFaceVersion = _pendingFaceVersion;
+                count = _pendingFaceCount;
+                rotation = _pendingFaceRotation;
+                System.Array.Copy(_pendingFace, _workingFace, count * 5);
+            }
+
+            var rotationAngle = (RotationAngle)rotation;
+            for (var i = 0; i < count; i++)
+            {
+                var o = i * 5;
+                var a = ToScreen(_workingFace[o], _workingFace[o + 1], rotationAngle);
+                var b = ToScreen(_workingFace[o + 2], _workingFace[o + 3], rotationAngle);
+                var min = new Vector2(Mathf.Min(a.x, b.x), Mathf.Min(a.y, b.y));
+                var max = new Vector2(Mathf.Max(a.x, b.x), Mathf.Max(a.y, b.y));
+                _faces[i] = new FaceBox { center = (min + max) * 0.5f, size = max - min, score = _workingFace[o + 4] };
+            }
+            FaceCount = count;
+            FaceResultId++;
         }
 
         // Called on MediaPipe's thread. Copy everything out immediately: the result is reused afterwards.
@@ -236,11 +444,40 @@ namespace SportsMayhem.Tracking
                 _pendingVersion++;
             }
 
+            System.Threading.Interlocked.Increment(ref _results);
+            _modelMs = Mathf.Lerp(_modelMs, _clock.ElapsedMilliseconds - timestampMs, 0.1f);
             PerformanceHud.ReportTrackingResult();
+        }
+
+        private void UpdateStats()
+        {
+            if (_webCam != null && _webCam.didUpdateThisFrame)
+            {
+                _cameraFrames++;
+                _cameraUpdated = true;
+            }
+
+            _statsTimer += Time.unscaledDeltaTime;
+            if (_statsTimer < 1f) return;
+
+            var results = System.Threading.Interlocked.Exchange(ref _results, 0);
+            _stats = new PipelineStats
+            {
+                cameraFps = _cameraFrames / _statsTimer,
+                submittedFps = _submitted / _statsTimer,
+                resultFps = results / _statsTimer,
+                modelMs = _modelMs,
+                readbackMs = _readbackMs,
+            };
+            _cameraFrames = _submitted = 0;
+            _statsTimer = 0f;
         }
 
         private void Update()
         {
+            UpdateStats();
+            UpdateFaces();
+
             lock (_lock)
             {
                 if (_pendingVersion == _consumedVersion) return;
@@ -378,7 +615,12 @@ namespace SportsMayhem.Tracking
         {
             var landmarker = _landmarker;
             _landmarker = null; // stops RunLoop
+            _inFlight.Clear();
             landmarker?.Close();
+
+            var faceDetector = _faceDetector;
+            _faceDetector = null;
+            faceDetector?.Close();
 
             _framePool?.Dispose();
             _framePool = null;

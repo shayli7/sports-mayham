@@ -1,5 +1,6 @@
 using System;
 using SportsMayhem.Calibration;
+using SportsMayhem.Core;
 using SportsMayhem.Gestures;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -16,12 +17,15 @@ namespace SportsMayhem.Boxing
 
         public enum Result { None, Win, Loss, Draw }
 
-        public enum DefenseOutcome { Dodged, Blocked, Hit }
+        public enum DefenseOutcome { Dodged, Blocked, PartialBlock, Hit }
 
         [SerializeField] private CalibrationController calibration;
         [SerializeField] private PunchDetector punches;
         [SerializeField] private DefenseDetector defense;
         [SerializeField] private BoxingOpponent opponent;
+        [SerializeField] private BlockResolver blocks;
+        [Tooltip("Checks that the punch's glove actually reached the opponent's head or body hitbox.")]
+        [SerializeField] private PunchContact contact;
 
         [Header("Rules")]
         [SerializeField] private int rounds = 3;
@@ -35,8 +39,13 @@ namespace SportsMayhem.Boxing
         [SerializeField] private float healthAfterKnockdown = 45f;
         [Tooltip("Health both boxers recover between rounds.")]
         [SerializeField] private float healthBetweenRounds = 20f;
-        [Tooltip("Fraction of damage that still gets through the player's guard.")]
-        [Range(0f, 1f)] [SerializeField] private float guardLeak = 0.2f;
+        [Header("Blocking")]
+        [Tooltip("Fraction of damage that gets through a clean block (guarding glove in the punch's path).")]
+        [Range(0f, 1f)] [SerializeField] private float cleanBlockLeak = 0.05f;
+        [Tooltip("Fraction of damage that gets through when guarding but no glove is in the punch's path.")]
+        [Range(0f, 1f)] [SerializeField] private float partialBlockLeak = 0.5f;
+        [Tooltip("Seconds before impact during which a guard still counts (tracking can flicker at impact).")]
+        [SerializeField] private float guardGraceWindow = 0.3f;
 
         public Phase CurrentPhase { get; private set; } = Phase.WaitingForCalibration;
         public Difficulty Difficulty { get; private set; } = Difficulty.Normal;
@@ -147,6 +156,18 @@ namespace SportsMayhem.Boxing
             if (!AcceptingInput) return;
             Stats.punchesThrown++;
 
+            // The glove must actually reach the opponent; the hitbox it reached decides head or body.
+            if (contact != null)
+            {
+                if (!contact.TryGetContact(punch, out var target))
+                {
+                    Stats.punchesMissed++;
+                    PlayerPunchResolved?.Invoke(punch, new HitResult(HitOutcome.Missed, 0f));
+                    return;
+                }
+                punch = punch.WithTarget(target);
+            }
+
             var result = opponent.EvaluatePunch(punch);
             switch (result.outcome)
             {
@@ -167,17 +188,29 @@ namespace SportsMayhem.Boxing
             if (!AcceptingInput) return;
 
             DefenseOutcome outcome;
-            if (defense.CurrentDodge != Dodge.None)
+            if (defense.DodgedWithin(defense.DodgeGrace))
             {
                 outcome = DefenseOutcome.Dodged;
                 damage = 0f;
                 Stats.dodges++;
             }
-            else if (defense.IsGuarding)
+            else if (defense.GuardedWithin(Hand.Left, guardGraceWindow) || defense.GuardedWithin(Hand.Right, guardGraceWindow))
             {
-                outcome = DefenseOutcome.Blocked;
-                damage *= guardLeak;
-                Stats.blocks++;
+                var leftGuard = defense.GuardedWithin(Hand.Left, guardGraceWindow);
+                var rightGuard = defense.GuardedWithin(Hand.Right, guardGraceWindow);
+                if (blocks == null || blocks.IsCleanBlock(leftGuard, rightGuard))
+                {
+                    outcome = DefenseOutcome.Blocked;
+                    damage *= cleanBlockLeak;
+                    Stats.blocks++;
+                    opponent.Deflect();
+                }
+                else
+                {
+                    outcome = DefenseOutcome.PartialBlock;
+                    damage *= partialBlockLeak;
+                    Stats.partialBlocks++;
+                }
             }
             else
             {
@@ -187,6 +220,8 @@ namespace SportsMayhem.Boxing
 
             Stats.damageTaken += damage;
             PlayerHealth = Mathf.Max(0f, PlayerHealth - damage);
+            Debug.Log($"[Defense] {attack}: {outcome}, damage {damage:F1} (dodge {defense.CurrentDodge}, move from stance " +
+                      $"x {defense.Shift.x:F2} y {defense.Shift.y:F2}, guard {defense.Stance})");
             OpponentAttackResolved?.Invoke(attack, outcome, damage);
 
             if (PlayerHealth <= 0f) StartKnockdown(opponentDown: false);
@@ -263,8 +298,8 @@ namespace SportsMayhem.Boxing
     [Serializable]
     public sealed class BoxingStats
     {
-        public int punchesThrown, punchesLanded, punchesBlockedByOpponent, counters;
-        public int blocks, dodges, timesHit;
+        public int punchesThrown, punchesLanded, punchesMissed, punchesBlockedByOpponent, counters;
+        public int blocks, partialBlocks, dodges, timesHit;
         public int knockdownsScored, knockdownsTaken;
         public float damageDealt, damageTaken;
 
@@ -272,8 +307,8 @@ namespace SportsMayhem.Boxing
 
         public void Reset()
         {
-            punchesThrown = punchesLanded = punchesBlockedByOpponent = counters = 0;
-            blocks = dodges = timesHit = 0;
+            punchesThrown = punchesLanded = punchesMissed = punchesBlockedByOpponent = counters = 0;
+            blocks = partialBlocks = dodges = timesHit = 0;
             knockdownsScored = knockdownsTaken = 0;
             damageDealt = damageTaken = 0f;
         }

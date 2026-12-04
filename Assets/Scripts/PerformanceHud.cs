@@ -1,4 +1,5 @@
 using System.Threading;
+using SportsMayhem.Tracking;
 using UnityEngine;
 
 /// <summary>
@@ -22,6 +23,9 @@ public class PerformanceHud : MonoBehaviour
     [Tooltip("Tracking FPS shows green at or above this value and red below it.")]
     [SerializeField] float trackingFpsGoal = 24f;
 
+    [Tooltip("Shows where the tracking pipeline is slow. Found automatically when empty.")]
+    [SerializeField] MediaPipePoseSource trackingSource;
+
     [Tooltip("Seconds between Logcat lines. 0 turns logging off.")]
     [SerializeField] float logInterval = 10f;
 
@@ -39,6 +43,31 @@ public class PerformanceHud : MonoBehaviour
 
     /// <summary>Call once for every pose result you receive. Safe to call from any thread.</summary>
     public static void ReportTrackingResult() => Interlocked.Increment(ref trackingResults);
+
+    void Start()
+    {
+        if (trackingSource == null) trackingSource = FindFirstObjectByType<MediaPipePoseSource>();
+    }
+
+    /// <summary>Best guess at which step of the pipeline is the bottleneck.</summary>
+    string Diagnosis()
+    {
+        if (trackingSource == null) return null;
+        var s = trackingSource.Stats;
+        if (s.cameraFps <= 0f) return "waiting for the camera...";
+        if (renderFps < 25f) return "<color=#FFCC00>The game itself is slow: shrink the Game view, close the Scene view</color>";
+        if (s.cameraFps < 22f) return $"<color=#FFCC00>The camera only delivers {s.cameraFps:F0} FPS: add light in front of you</color>";
+        if (s.submittedFps < s.cameraFps * 0.8f) return "<color=#FFCC00>Reading camera images from the GPU is slow: shrink the Game view</color>";
+        if (s.resultFps < s.submittedFps * 0.8f || s.modelMs > 70f) return "<color=#FFCC00>The model can't keep up: set Quality to Lite, lower the camera resolution</color>";
+        return "<color=#4CFF6A>OK</color>";
+    }
+
+    string PipelineLine()
+    {
+        if (trackingSource == null) return null;
+        var s = trackingSource.Stats;
+        return $"Camera {s.cameraFps:F0}  →  sent {s.submittedFps:F0}  →  results {s.resultFps:F0}   (model {s.modelMs:F0} ms, frame read {s.readbackMs:F0} ms)";
+    }
 
     void Awake()
     {
@@ -71,7 +100,7 @@ public class PerformanceHud : MonoBehaviour
             {
                 logTimer = 0f;
                 Debug.Log($"[PerfHUD] t={SessionTime()} render={renderFps:F1} min={MinText()} " +
-                          $"frame={frameMs:F1}ms tracking={trackingFps:F1}");
+                          $"frame={frameMs:F1}ms tracking={trackingFps:F1} {PipelineLine()}");
             }
         }
 
@@ -99,6 +128,8 @@ public class PerformanceHud : MonoBehaviour
             $"Render: <b>{renderFps:F0}</b> FPS  ({frameMs:F1} ms)\n" +
             $"Tracking: <b><color={trackColor}>{trackingFps:F1}</color></b> FPS\n" +
             $"Min render: {MinText()}   Time: {SessionTime()}";
+        var pipeline = PipelineLine();
+        if (pipeline != null) text += $"\n{pipeline}\n{Diagnosis()}";
 
         // Keep it inside the safe area so the notch or rounded corners don't cover it.
         Rect safe = Screen.safeArea;

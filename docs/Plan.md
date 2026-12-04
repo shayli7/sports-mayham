@@ -1,9 +1,12 @@
 # Prototype Plan — Camera-Tracked Sports Collection (working title: "MotionSports")
 
 ## Status
+- Handoff documents: `docs/Handoff-Boxing.md` and `docs/Handoff-TableTennis.md` (how each game works, how to run and tune it, what is verified, known issues).
 - Phase 0: setup done (Unity 6, Android, MediaPipe plugin 0.16.3, FPS counter). Device measurements still to do.
 - Phase 1: items 1-5 written (pose source, smoothing, recorder/playback, robot avatar, calibration + pause); tested on PC webcam. Depth fix for straight punches postponed.
 - Phase 2 (Boxing): first playable version written (punch/defense detection, AI opponent, match rules, HUD, feel); waiting for testing.
+- Face check: MediaPipe's face detector confirms the player's face is in the picture; if it isn't, the game stops and the player recalibrates once back (needs blaze_face_short_range.bytes assigned on the Tracking object).
+- Phase 3 (Table tennis): first playable version written (assisted swing returns, toss-and-hit serves, AI opponent, rules to 11, HUD, landing marker); waiting for testing.
 
 ## Context
 A mobile game in the spirit of motion-sports party games: a set of sports played by moving your body in front of the phone camera, with an on-screen 3D avatar that mirrors you. The project started from an empty Unity project.
