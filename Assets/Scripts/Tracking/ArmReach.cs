@@ -127,18 +127,27 @@ namespace SportsMayhem.Tracking
             var upperFraction = Smooth(upperFilter, ForwardFraction(upperLooks, calibration.upperArmScreenRatio, calibration.upperArmTowardsRatio, settings), dt, settings);
             var foreFraction = Smooth(foreFilter, ForwardFraction(foreLooks, calibration.forearmScreenRatio, calibration.forearmTowardsRatio, settings), dt, settings);
 
-            // Elbow, then wrist (relative to the corrected elbow). Never pull a joint back, only push it forward.
+            // Elbow, then wrist (relative to the corrected elbow). Never pull a joint back, only push it forward, and never
+            // add more depth than the bone can have: with x and y already taking up part of its length, only
+            // sqrt(length^2 - flat^2) is left. Without this the arm can come out longer than it is, and the avatar's
+            // elbow then jumps because the hand is out of reach.
             var elbowRelative = pose[elbow].z - pose[shoulder].z;
-            var newElbowRelative = Mathf.Max(elbowRelative, upperLength * upperFraction);
+            var newElbowRelative = Mathf.Max(elbowRelative,
+                Mathf.Min(upperLength * upperFraction, DepthLeft(pose[elbow] - pose[shoulder], upperLength)));
             var elbowShift = newElbowRelative - elbowRelative;
 
             var foreRelative = pose[wrist].z - pose[elbow].z;
-            var newForeRelative = Mathf.Max(foreRelative, foreLength * foreFraction);
+            var newForeRelative = Mathf.Max(foreRelative,
+                Mathf.Min(foreLength * foreFraction, DepthLeft(pose[wrist] - pose[elbow], foreLength)));
             var wristShift = elbowShift + (newForeRelative - foreRelative);
 
             pose.position[(int)elbow].z += elbowShift;
             foreach (var joint in hand) pose.position[(int)joint].z += wristShift;
         }
+
+        /// <summary>The most depth a bone of this length can have, given how much of it its x and y already use.</summary>
+        public static float DepthLeft(Vector3 bone, float length) =>
+            Mathf.Sqrt(Mathf.Max(0f, length * length - (bone.x * bone.x + bone.y * bone.y)));
 
         private static float Smooth(OneEuroFilter3 filter, float value, float dt, Settings settings) =>
             Mathf.Clamp01(filter.Filter(new Vector3(value, 0f, 0f), dt, settings.minCutoff, settings.beta, settings.derivativeCutoff).x);

@@ -149,5 +149,28 @@ namespace SportsMayhem.Tests
             Assert.AreEqual(1f, upper, 0.05f);
             Assert.AreEqual(1f, fore, 0.05f);
         }
+
+        [Test]
+        public void AddedDepth_NeverMakesABoneLongerThanItReallyIs()
+        {
+            // The upper arm already uses 0.29 of its 0.3 m sideways, so only sqrt(0.3^2 - 0.29^2) = 0.077 m of depth is left,
+            // even though the picture says the arm points straight at the camera.
+            var frame = Frame(0, new Vector2(-0.01f, 0.005f), new Vector2(-0.01f, 0.005f));
+            frame.position[(int)PoseJoint.LeftElbow] = new Vector3(0.29f, 0f, 0f);
+            frame.position[(int)PoseJoint.LeftWrist] = new Vector3(0.29f, 0f, 0f);
+
+            new ArmReach().Apply(frame, Aspect, Calibration(), new ArmReach.Settings());
+
+            var elbow = frame.position[(int)PoseJoint.LeftElbow];
+            Assert.LessOrEqual(elbow.magnitude, Bone + 1e-3f);
+        }
+
+        [Test]
+        public void DepthLeft_IsWhatTheBoneLengthAllows()
+        {
+            Assert.AreEqual(0.3f, ArmReach.DepthLeft(Vector3.zero, 0.3f), 1e-5f);
+            Assert.AreEqual(0f, ArmReach.DepthLeft(new Vector3(0.3f, 0f, 0f), 0.3f), 1e-5f);
+            Assert.AreEqual(0f, ArmReach.DepthLeft(new Vector3(0.5f, 0.5f, 0f), 0.3f), 1e-5f); // longer than the bone: nothing left, no NaN
+        }
     }
 }
