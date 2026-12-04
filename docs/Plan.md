@@ -1,6 +1,7 @@
 # Prototype Plan — Camera-Tracked Sports Collection (working title: "MotionSports")
 
 ## Status
+- Handoff documents: `docs/Handoff-Boxing.md` and `docs/Handoff-TableTennis.md` (how each game works, how to run and tune it, what is verified, known issues).
 - Phase 0: setup done (Unity 6, Android, MediaPipe plugin 0.16.3, FPS counter). Device measurements still to do.
 - Phase 1: items 1-5 written (pose source, smoothing, recorder/playback, robot avatar, calibration + pause); tested on PC webcam. Depth fix for straight punches postponed.
 - Phase 2 (Boxing): first playable version written (punch/defense detection, AI opponent, match rules, HUD, feel); waiting for testing.

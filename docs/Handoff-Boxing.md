@@ -1,0 +1,129 @@
+# Handoff: Boxing
+
+For whoever picks up the boxing game next (a person or a Claude session). Read this, then `docs/Plan.md` (overall plan)
+and `CLAUDE.md` (working rules: work on `main`, keep explanations short).
+
+## Status in one paragraph
+Boxing is a **first playable version**. A player stands in front of a phone or webcam; MediaPipe tracks their upper body; a robot
+mirrors them in a ring and fights an AI robot (3 rounds). It has been run by the owner on a **PC webcam in the Unity Editor**
+(feedback so far: slowed-down punches, swipes counting as punches, every hit counting as a dodge, chopped-off hit text, low tracking
+FPS from dim light; all of those were fixed). It has **not** been tested on a phone. Nothing here has been run by Claude: code was
+compile-checked against hand-written stand-ins for the Unity and MediaPipe APIs, and the pure maths was tested separately.
+Treat every number below as a first guess to tune.
+
+## Run it
+1. `git pull`, open the project in Unity 6 (6000.0.78f1), URP, Android build target.
+2. Menu **Sports Mayhem → Create Boxing Scene** (creates `Assets/Scenes/Boxing.unity` and the prefabs it needs; scenes are generated, not committed).
+3. Press Play. Calibrate (first time: get in position, then a T-pose; later recalibrations only ask you to get back in position), pick a difficulty, fight.
+4. Useful menu items: **Create Tracking Test Scene**, **Clear Saved Calibration**, **Rebuild Default Prefabs**, **Open Pose Recordings Folder**.
+5. The MediaPipe package is loaded from a local `.tgz` (see `Packages/manifest.json`); the repo does not contain its native libraries.
+
+## How a match plays
+- Third-person camera behind the player's robot (see-through body, solid gloves), opponent robot in front, ring around.
+- 3 rounds x 60 s, 6 s break (+20 health each). Health 100 each. Health 0 = knockdown (3.5 s, get up with 45 health). **3 knockdowns = KO.**
+  After round 3: points decision (knockdowns first, then damage dealt).
+- Player moves: punches (jab/cross = straight, hooks, uppercuts, head or body), **guard** (both hands up at the face), **dodge** (step aside or duck).
+- The opponent **telegraphs** every attack (wind-up with a glowing glove and a "!" for 0.6 to 1.1 s), then strikes, then stays open for a **counter** (x1.5 damage). Hitting during the wind-up interrupts it (x1.2).
+- Several clean hits in a row stagger the opponent; it guards more when punched repeatedly.
+
+## Architecture (data flows one way)
+```
+Camera -> MediaPipePoseSource -> PoseTracker (One-Euro smoothing) -> PoseFrame (meters, shoulder-centered)
+       -> PlayerAvatarDriver (moves the character)        -> PunchDetector / DefenseDetector (gestures)
+       -> BoxingMatch (rules)  <-  BoxingOpponent (AI), BlockResolver, PunchContact
+       -> BoxingHud / BoxingFeel / SportCamera (presentation)
+```
+Gameplay never reads the camera; it only reads `PoseTracker.Current`. A recorded session can replace the camera (`PlaybackPoseSource`).
+
+Key files (`Assets/Scripts/`):
+
+| Area | Files |
+|---|---|
+| Tracking | `Tracking/MediaPipePoseSource` (camera, pose model, face model, pipelined read-back), `PoseTracker`, `PoseFilter`, `PoseFrame`, `PoseRecorder`, `PlaybackPoseSource`, `PoseDebugView` |
+| Calibration | `Calibration/CalibrationController` (flow + pause), `BodyChecks`, `PlayerCalibration`, `LightMeter`, `PlayerPresence`, `PresenceRules` |
+| Gestures | `Gestures/PunchDetector`, `DefenseDetector` |
+| Character | `Avatar/CharacterRig` (prefab contract), `PlayerAvatarDriver` (tracking -> character, IK in `TwoBoneIK`) |
+| Boxing | `Sports/Boxing/BoxingMatch`, `BoxingOpponent`, `PunchContact`, `BlockResolver`, `BlockDebugView`, `BoxingHud`, `BoxingFeel` |
+| Shared | `Core/SportCamera`, `Difficulty`, `ProceduralAudio` (all sounds are generated in code) |
+| Editor | `Editor/TrackingSceneBuilder` (scene menus), `PrefabLibrary` (default prefabs), `DefaultModelImport` |
+
+## The mechanics in detail
+**Punches** (`PunchDetector`). A hand movement is a punch candidate when the wrist (relative to its shoulder) exceeds 1.4 m/s moving away
+from the shoulder, and ends below 0.7 m/s. Speed is the larger of the 3D speed and the on-screen speed (depth from one camera is unreliable).
+It is accepted only if it also looks like a punch: **straight** = elbow opens 20 degrees or the hand moves 20% of arm length away; **hook / uppercut** =
+elbow stays between 55 and 130 degrees, hand moving inward / upward; outward sweeps (> 0.12 m) and downward chops (> 0.15 m) are rejected.
+Rejected movements are logged with the reason (`[Punch] ... not a punch (...)`).
+
+**Force and damage.** Newton's second law: velocity = rate of change of the wrist's position relative to the shoulder; acceleration = (top speed - speed
+just before the punch) / time to reach it, capped at 200 m/s^2; **force = 3 kg x acceleration**. Power = `1 - e^(-force / 120 N)` (diminishing returns).
+Damage = lerp(2, 12, power) x type multiplier (hook 1.15, uppercut 1.3), then counter / interrupt multipliers. Forces come out far below real punches
+(about 40 to 500 N), because 15 to 30 FPS smooths the acceleration; only the ordering matters.
+
+**Contact** (`PunchContact`, opponent hitboxes). A punch only lands if the punching glove was inside the opponent's head or body hitbox during the punch
+(glove history of about 1 s). The hitboxes extend 0.9 m towards the player because straight punches look short on camera. The hitbox the glove was in last decides head or body. Otherwise: **MISS**.
+
+**Defense** (`DefenseDetector`). A hand is "up" when any of its points (wrist, index, pinky, thumb) is in a zone around the face (on screen, in shoulder widths: 0.75 either side of
+the nose, 0.6 above it, down to 0.25 below the shoulder line) and not moving faster than 1.4 m/s; held 0.1 s to count; remembered 0.3 s if the camera loses it (hands over the face hide the wrist).
+**Dodge** = quick move away from the player's *usual stance* (a baseline that follows the player with a 2 s time constant): 0.6 shoulder widths sideways or 0.45 down, exit at 60%, +0.25 s grace.
+It is measured against the baseline, not against the calibration position, because the fixed reference made every hit count as a dodge.
+
+**Block resolution** (`BlockResolver`, `BoxingMatch`). When an opponent attack lands:
+
+| Situation | Result |
+|---|---|
+| Dodging (now or in the last 0.25 s) | no damage |
+| Guarding (last 0.3 s) **and** a guarding glove was in the attack's path (glove hitbox 0.3 x 0.3 x 0.7 m, deeper along the punch) | clean block: 5% damage, the opponent's glove bounces back |
+| Guarding, but no glove in the path | partial block: 50% |
+| Otherwise | hit: full damage |
+
+The opponent's attack path is one function (`BoxingOpponent.StrikePointLocal`) shared by the animation and the block check.
+
+**Opponent AI** (`BoxingOpponent`). States: Idle, Guarding, WindUp, Striking, Recovering, Staggered, KnockedDown. Attacks: left hook, right hook, straight. Tunings:
+
+| | wind-up | think time | attack chance | recover | damage |
+|---|---|---|---|---|---|
+| Easy | 1.1 s | 1.6 to 2.6 s | 45% | 1.0 s | 7 |
+| Normal | 0.9 s | 1.2 to 2.2 s | 60% | 0.8 s | 10 |
+| Hard | 0.6 s | 0.8 to 1.6 s | 70% | 0.6 s | 13 |
+
+**Feel** (`BoxingFeel`). Hit-stop (`Time.timeScale` 0.05 for 0.04 to 0.09 s), camera shake, red damage flash, generated sounds. No phone vibration on purpose (the phone is on a stand; shaking it disturbs tracking).
+
+## Tuning cheat sheet (all Inspector fields)
+| Want to change | Where |
+|---|---|
+| What counts as a punch (speeds, elbow angles, force constants) | `Punch Detector` on the `Boxing` object |
+| Opponent hitbox size / reach, damage range, punch-type multipliers | `Opponent` -> `Boxing Opponent` |
+| Guard zone, hold time, dodge distances, stance follow time | `Defense Detector` |
+| Glove block hitbox size | `Block Resolver` |
+| Rounds, round length, health, knockdowns, block leak percentages, grace windows | `Boxing Match` |
+| Smoothing (lag vs jitter) | `Pose Tracker` (`Min Cutoff`, `Beta`) |
+| Tracking speed (Lite model, resolution, frames in flight) | `Media Pipe Pose Source` |
+
+## Debug tools
+- **Hitboxes** button (bottom right): red glove hitboxes (green = would block, yellow = guarding but not in the path), the attack path, the opponent's head and body boxes (flash green on a hit), and the guard zone drawn on the camera view with a live "move from stance" readout.
+- Console logs: `[Punch] ...` (force maths, accepted and rejected), `[Defense] ...` (why each opponent attack was dodged / blocked / hit).
+- Top-left counter (`PerformanceHud`): render FPS, tracking FPS, the pipeline breakdown (camera -> sent -> results) and a one-line diagnosis.
+- Record a session with the **REC** button and replay it in the Editor (`Pose Tracker` mode Playback) to tune without standing up.
+
+## Known issues and gaps
+1. **Straight punches toward the camera are weak.** A single camera cannot judge depth, so an arm pointing at the lens looks short. A depth corrector (using the calibrated arm length) was tried and removed at the owner's request; the owner mentioned working on a different approach on a separate branch. Until then, straights are recognised mostly from on-screen movement and elbow opening.
+2. **Not tested on a phone**, only a PC webcam. Phone thresholds (speed, guard zone) will probably differ. GPU delegate on Android is untested.
+3. All thresholds are first guesses; use the logs above and recorded sessions to tune.
+4. A held side step stops counting as a dodge after about 2 s (the baseline catches up). That is intended, but check it feels right.
+5. The hit boxes are generous (0.9 m reach), so the arm-shape rules, not the hitboxes, filter out swipes. If short jabs feel too easy, shrink `Hitbox Reach Towards Player`.
+6. No stamina system (an idea from the plan; would stop spamming). The AI only varies attack type and timing.
+7. UI is IMGUI (placeholder quality). Sounds are generated placeholders. Replace both when art/audio exists.
+8. Face check: turning your head away for more than 1 s stops the game and asks the player to get back in position (see "Shared systems").
+
+## Shared systems (same in the table tennis game)
+- **Calibration** (`CalibrationController`): first time = get in position + T-pose (measures arm lengths); afterwards only "get back in position". Saved per device (`PlayerCalibration`, PlayerPrefs). Menu **Clear Saved Calibration** forces the full version.
+- **Light meter** (`LightMeter`): estimates light quality from picture brightness and camera speed (webcams slow to 10 to 15 FPS in dim light); calibration waits for good light. A real lux value can be plugged in later via `AmbientLuxProvider` (phone sensor).
+- **Face check** (`PlayerPresence`): MediaPipe's face detector (`blaze_face_short_range.bytes`, assigned on the `Tracking` object) confirms the player's face is in the picture; if not, the game stops (`Time.timeScale = 0`) and the player gets back in position, then play continues.
+- **Pause**: tracking loss freezes the game via `Time.timeScale`; everything gameplay-related uses scaled time.
+- **Characters** are prefabs with a `CharacterRig` (torso, head, gloves, optional arms). Swap a model by assigning another prefab to `Character Prefab`; see `docs/Characters.md`. The default robots and ring come from `Blender/build_models.py` (FBX in `Assets/Models`).
+
+## Working notes
+- Every new script needs a `.meta` file next to it (Unity creates them; when writing files outside Unity, add one with a fresh GUID) or the project shows uncommitted changes.
+- Keep gameplay out of the tracking layer and vice versa; gameplay reads `PoseTracker.Current` only.
+- Move `Difficulty`, `SportCamera`, audio and similar shared things in `Core/`, not in a sport's folder.
+- Suggested next steps: phone test (build, check tracking FPS and latency with the counter), record sessions of jabs/crosses/hooks/guards/dodges and tune from the logs, decide on the depth approach, then online 1v1 (send pose frames and intents, never video).
