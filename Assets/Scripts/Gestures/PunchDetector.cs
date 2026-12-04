@@ -19,14 +19,17 @@ namespace SportsMayhem.Gestures
         /// <summary>0..1, from how fast the punch was.</summary>
         public readonly float power;
         public readonly float peakSpeed;
+        /// <summary>0..1, how far the arm reached towards the camera at its furthest (1 = fully extended).</summary>
+        public readonly float reach;
 
-        public Punch(Hand hand, PunchType type, PunchTarget target, float power, float peakSpeed)
+        public Punch(Hand hand, PunchType type, PunchTarget target, float power, float peakSpeed, float reach = 1f)
         {
             this.hand = hand;
             this.type = type;
             this.target = target;
             this.power = power;
             this.peakSpeed = peakSpeed;
+            this.reach = reach;
         }
 
         /// <summary>Boxing name, assuming an orthodox stance (left hand leads).</summary>
@@ -94,6 +97,8 @@ namespace SportsMayhem.Gestures
             public Vector3 start3D;
             public Vector2 startScreen;
             public float peakSpeed;
+            public float peakReach;
+            public float previousReach;
             public double cooldownUntil;
 
             public HandState(Hand hand)
@@ -132,6 +137,7 @@ namespace SportsMayhem.Gestures
             var now = pose.time;
             var position = pose[wristJoint] - pose[shoulderJoint];
             var screen = ScreenMeters(pose, pose.ScreenPoint(wristJoint));
+            var reach = state.hand == Hand.Left ? pose.leftReach : pose.rightReach;
 
             if (!state.hasPrevious || now - state.previousTime <= 0 || now - state.previousTime > 0.2)
             {
@@ -140,6 +146,7 @@ namespace SportsMayhem.Gestures
                 state.previousTime = now;
                 state.previous3D = position;
                 state.previousScreen = screen;
+                state.previousReach = reach;
                 return;
             }
 
@@ -159,11 +166,13 @@ namespace SportsMayhem.Gestures
                     state.start3D = state.previous3D;
                     state.startScreen = state.previousScreen;
                     state.peakSpeed = speed;
+                    state.peakReach = Mathf.Max(state.previousReach, reach);
                 }
             }
             else
             {
                 state.peakSpeed = Mathf.Max(state.peakSpeed, speed);
+                state.peakReach = Mathf.Max(state.peakReach, reach);
                 if (speed < settings.endSpeed || now - state.startTime > settings.maxDuration)
                 {
                     Finish(pose, state, position, screen);
@@ -173,6 +182,7 @@ namespace SportsMayhem.Gestures
             state.previousTime = now;
             state.previous3D = position;
             state.previousScreen = screen;
+            state.previousReach = reach;
         }
 
         private void Finish(PoseFrame pose, HandState state, Vector3 end3D, Vector2 endScreen)
@@ -197,8 +207,8 @@ namespace SportsMayhem.Gestures
             var target = end3D.y > -0.05f ? PunchTarget.Head : PunchTarget.Body;
             var power = Mathf.Lerp(0.3f, 1f, Mathf.InverseLerp(settings.minPeakSpeed, settings.fullPowerSpeed, state.peakSpeed));
 
-            var punch = new Punch(state.hand, type, target, power, state.peakSpeed);
-            if (logPunches) Debug.Log($"[Punch] {punch.Name} to the {target}, power {power:F2} (peak {state.peakSpeed:F1} m/s)");
+            var punch = new Punch(state.hand, type, target, power, state.peakSpeed, state.peakReach);
+            if (logPunches) Debug.Log($"[Punch] {punch.Name} to the {target}, power {power:F2} (peak {state.peakSpeed:F1} m/s, reach {state.peakReach:F2})");
             PunchThrown?.Invoke(punch);
         }
 

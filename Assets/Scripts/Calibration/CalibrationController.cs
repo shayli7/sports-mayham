@@ -49,7 +49,8 @@ namespace SportsMayhem.Calibration
 
         // T-pose measurement accumulators.
         private int _samples;
-        private float _sumShoulder, _sumUpper, _sumFore, _sumScreenWidth;
+        private float _sumShoulder, _sumUpper, _sumFore, _sumScreenWidth, _sumUpperRatio, _sumForeRatio;
+        private int _ratioSamples;
         private Vector2 _sumScreenCenter;
 
         private Texture2D _white;
@@ -138,7 +139,8 @@ namespace SportsMayhem.Calibration
         private void ResetSamples()
         {
             _samples = 0;
-            _sumShoulder = _sumUpper = _sumFore = _sumScreenWidth = 0f;
+            _sumShoulder = _sumUpper = _sumFore = _sumScreenWidth = _sumUpperRatio = _sumForeRatio = 0f;
+            _ratioSamples = 0;
             _sumScreenCenter = Vector2.zero;
         }
 
@@ -152,6 +154,18 @@ namespace SportsMayhem.Calibration
                                 Vector3.Distance(pose[PoseJoint.RightElbow], pose[PoseJoint.RightWrist]));
             _sumScreenWidth += BodyChecks.ScreenShoulderWidth(pose);
             _sumScreenCenter += BodyChecks.ShoulderCenter(pose);
+
+            // Arms are side-on in the T-pose, so this is how long the bones look at full length (used for depth).
+            var aspect = tracker.ImageAspect;
+            var shoulder2D = ArmReach.Shoulder2D(pose, aspect);
+            if (shoulder2D > 0.02f)
+            {
+                _ratioSamples++;
+                _sumUpperRatio += 0.5f * (ArmReach.Bone2D(pose, PoseJoint.LeftShoulder, PoseJoint.LeftElbow, aspect) +
+                                          ArmReach.Bone2D(pose, PoseJoint.RightShoulder, PoseJoint.RightElbow, aspect)) / shoulder2D;
+                _sumForeRatio += 0.5f * (ArmReach.Bone2D(pose, PoseJoint.LeftElbow, PoseJoint.LeftWrist, aspect) +
+                                         ArmReach.Bone2D(pose, PoseJoint.RightElbow, PoseJoint.RightWrist, aspect)) / shoulder2D;
+            }
         }
 
         private void FinishCalibration()
@@ -167,9 +181,14 @@ namespace SportsMayhem.Calibration
                 screenShoulderWidth = _sumScreenWidth / n,
                 screenCenter = _sumScreenCenter / n,
             };
+            if (_ratioSamples > 0)
+            {
+                calibration.upperArmScreenRatio = _sumUpperRatio / _ratioSamples;
+                calibration.forearmScreenRatio = _sumForeRatio / _ratioSamples;
+            }
             PlayerCalibration.Save(calibration);
             Debug.Log($"[Calibration] shoulders {calibration.shoulderWidth:F2} m, upper arm {calibration.upperArmLength:F2} m, " +
-                      $"forearm {calibration.forearmLength:F2} m ({_samples} samples)");
+                      $"forearm {calibration.forearmLength:F2} m, on-screen bone ratios {calibration.upperArmScreenRatio:F2}/{calibration.forearmScreenRatio:F2} ({_samples} samples)");
 
             EnterPlaying();
             CalibrationCompleted?.Invoke();

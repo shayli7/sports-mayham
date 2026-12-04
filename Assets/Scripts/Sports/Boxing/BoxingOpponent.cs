@@ -10,7 +10,7 @@ namespace SportsMayhem.Boxing
 
     public enum OpponentAttack { LeftHook, RightHook, Straight }
 
-    public enum HitOutcome { None, Blocked, Hit, Counter, Interrupt }
+    public enum HitOutcome { None, Blocked, Hit, Counter, Interrupt, Short }
 
     public readonly struct HitResult
     {
@@ -50,6 +50,10 @@ namespace SportsMayhem.Boxing
         [SerializeField] private Tuning easy = new Tuning { windUp = 1.1f, thinkTime = new Vector2(1.6f, 2.6f), attackChance = 0.45f, recoverTime = 1f, damage = 7f };
         [SerializeField] private Tuning normal = new Tuning();
         [SerializeField] private Tuning hard = new Tuning { windUp = 0.6f, thinkTime = new Vector2(0.8f, 1.6f), attackChance = 0.7f, recoverTime = 0.6f, damage = 13f };
+
+        [Header("Range")]
+        [Tooltip("0..1. A straight punch must reach at least this far towards the camera to touch the opponent (hooks and uppercuts are exempt). 0 = no range check.")]
+        [Range(0f, 1f)] [SerializeField] private float minStraightReach = 0.4f;
 
         [Header("Look")]
         [Tooltip("Optional 3D models (head, torso, gloves) replacing the placeholder shapes.")]
@@ -132,6 +136,12 @@ namespace SportsMayhem.Boxing
                 case State.Inactive:
                 case State.KnockedDown:
                     return new HitResult(HitOutcome.None, 0f);
+            }
+
+            // Out of range: the arm never got far enough forward (a half-hearted jab doesn't reach).
+            if (punch.type == PunchType.Straight && punch.reach < minStraightReach)
+            {
+                return new HitResult(HitOutcome.Short, 0f);
             }
 
             var baseDamage = punch.type == PunchType.Straight ? 7f : punch.type == PunchType.Hook ? 9f : 11f;

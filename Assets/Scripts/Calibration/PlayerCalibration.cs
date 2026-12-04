@@ -26,6 +26,14 @@ namespace SportsMayhem.Calibration
         /// <summary>Shoulder width as a fraction of image width when calibrating (a distance-to-camera reference).</summary>
         public float screenShoulderWidth = 0.2f;
 
+        /// <summary>
+        /// How long each arm bone looks on screen when it is side-on to the camera (T-pose), as a multiple of the
+        /// on-screen shoulder distance. A bone that looks shorter than this is pointing towards the camera.
+        /// Defaults are the meter defaults above divided by the default shoulder width.
+        /// </summary>
+        public float upperArmScreenRatio = 0.74f;
+        public float forearmScreenRatio = 0.68f;
+
         public float ArmLength => upperArmLength + forearmLength;
 
         private static PlayerCalibration _current;

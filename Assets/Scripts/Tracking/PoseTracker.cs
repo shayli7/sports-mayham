@@ -1,4 +1,5 @@
 using System;
+using SportsMayhem.Calibration;
 using UnityEngine;
 
 namespace SportsMayhem.Tracking
@@ -22,6 +23,10 @@ namespace SportsMayhem.Tracking
         [Header("Smoothing")]
         [SerializeField] private bool smoothing = true;
         [SerializeField] private PoseFilter.Settings filterSettings = new PoseFilter.Settings();
+
+        [Header("Arm depth")]
+        [Tooltip("Fixes arms pointing at the camera (straight punches), which a single camera barely sees.")]
+        [SerializeField] private ArmReach.Settings armDepthSettings = new ArmReach.Settings();
 
         /// <summary>The latest smoothed pose. Read this from gameplay code.</summary>
         public PoseFrame Current { get; } = new PoseFrame();
@@ -57,6 +62,7 @@ namespace SportsMayhem.Tracking
         }
 
         private readonly PoseFilter _filter = new PoseFilter();
+        private readonly ArmReach _armReach = new ArmReach();
 
         private void Awake()
         {
@@ -89,6 +95,9 @@ namespace SportsMayhem.Tracking
             Current.CopyFrom(frame);
             if (smoothing) _filter.Apply(Current, filterSettings);
             else _filter.Reset();
+
+            // After smoothing, but ArmReach filters its own output, so it adds no jitter of its own.
+            _armReach.Apply(Current, ImageAspect, PlayerCalibration.Current, armDepthSettings);
 
             PoseUpdated?.Invoke(Current);
         }
