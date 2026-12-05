@@ -181,8 +181,10 @@ namespace SportsMayhem.Boxing
         }
 
         /// <summary>A match is running (countdown, fighting, knockdown or between rounds), as opposed to choosing the difficulty or the result screen.</summary>
+        // Not the knockdown count: it must keep running even if the player's face leaves the picture (looking down at
+        // their gloves, ducking), otherwise the game freezes with no count and no way to get up or end the fight.
         private bool InMatch => CurrentPhase == Phase.Countdown || CurrentPhase == Phase.Fighting ||
-                               CurrentPhase == Phase.Knockdown || CurrentPhase == Phase.RoundBreak;
+                               CurrentPhase == Phase.RoundBreak;
 
         private void Update()
         {
@@ -434,7 +436,14 @@ namespace SportsMayhem.Boxing
                 _playerKdRounds.Add(Round);
                 opponent.SetFighting(false);
             }
-            Knockdown?.Invoke(opponentDown);
+            try
+            {
+                Knockdown?.Invoke(opponentDown);
+            }
+            catch (Exception exception)
+            {
+                Debug.LogException(exception); // a broken listener must never stop the count or the ending below
+            }
 
             // Three ways to lose by knockout: one heavy hit, three knockdowns in a round, or not getting up.
             if (powerKo)
