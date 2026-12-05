@@ -24,7 +24,7 @@ namespace SportsMayhem.Boxing
         public float slowInterval = 1.5f;
 
         [Tooltip("Seconds without punching before stamina starts to climb.")]
-        public float recoveryDelay = 1.5f;
+        public float recoveryDelay = 1.7f;
         [Tooltip("Recovery speed (meter per second) when it starts.")]
         public float baseRecoveryRate = 0.08f;
         [Tooltip("Extra recovery speed per second of rest after the delay, so a long rest refills faster.")]
