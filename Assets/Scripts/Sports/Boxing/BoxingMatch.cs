@@ -157,6 +157,17 @@ namespace SportsMayhem.Boxing
             PlayerStunnedFor?.Invoke(seconds);
         }
 
+        private void Start()
+        {
+            // Scenes made before the get-up mini-game existed don't have it: add it so a knockdown always works.
+            if (FindFirstObjectByType<KnockdownRecovery>() == null)
+            {
+                Debug.Log("[Knockdown] No Knockdown Recovery in the scene: adding one. Recreate the scene to keep it.");
+                gameObject.AddComponent<KnockdownRecovery>().Initialize(this,
+                    FindFirstObjectByType<SportsMayhem.Avatar.PlayerAvatarDriver>(), FindFirstObjectByType<SportCamera>());
+            }
+        }
+
         private void OnEnable()
         {
             if (punches != null) punches.PunchThrown += HandlePunch;

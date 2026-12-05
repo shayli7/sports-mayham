@@ -46,6 +46,14 @@ namespace SportsMayhem.Boxing
 
         private static readonly Color Red = new Color(0.9f, 0.05f, 0.05f);
 
+        /// <summary>Used when this component is added from code (scenes made before it existed don't have one).</summary>
+        public void Initialize(BoxingMatch boxingMatch, PlayerAvatarDriver avatar, SportCamera sportCamera)
+        {
+            match = boxingMatch;
+            player = avatar;
+            boxingCamera = sportCamera;
+        }
+
         private void Awake()
         {
             _vignette = MakeVignette(128);
@@ -83,17 +91,21 @@ namespace SportsMayhem.Boxing
             var d = match.RecoveryDifficulty;
             var h = (float)UnityEngine.Screen.height;
             _phase += dt * Mathf.Lerp(0.9f, 2.3f, d);
-            var amplitude = h * Mathf.Lerp(0.10f, 0.19f, d);
+            var amplitude = h * Mathf.Lerp(0.07f, 0.14f, d);
             _circleL = _anchorL + new Vector2(Mathf.Cos(_phase), Mathf.Sin(_phase * 1.3f)) * amplitude;
             _circleR = _anchorR + new Vector2(Mathf.Cos(_phase * 1.1f + 2f), Mathf.Sin(_phase * 0.9f + 1f)) * amplitude;
 
             var radius = Radius();
-            _inL = GloveInside(player != null && player.Character != null ? player.Character.leftGlove : null, _circleL, radius);
-            _inR = GloveInside(player != null && player.Character != null ? player.Character.rightGlove : null, _circleR, radius);
+            var rig = player != null ? player.Character : null;
+            _inL = GloveInside(rig != null ? rig.leftGlove : null, _circleL, radius * InsideForgiveness);
+            _inR = GloveInside(rig != null ? rig.rightGlove : null, _circleR, radius * InsideForgiveness);
             match.AddRecovery((_inL ? 1 : 0) + (_inR ? 1 : 0), dt);
         }
 
-        private float Radius() => UnityEngine.Screen.height * Mathf.Lerp(0.11f, 0.065f, match.RecoveryDifficulty);
+        private float Radius() => UnityEngine.Screen.height * Mathf.Lerp(0.14f, 0.085f, match.RecoveryDifficulty);
+
+        /// <summary>A glove counts as inside a bit beyond the drawn ring: tracking jitters and the view is blurry.</summary>
+        private const float InsideForgiveness = 1.2f;
 
         private void BeginDown()
         {
@@ -124,6 +136,8 @@ namespace SportsMayhem.Boxing
             _circleL = _anchorL;
             _circleR = _anchorR;
             _circlesActive = true;
+            Debug.Log($"[Knockdown] Circles placed at left {_anchorL}, right {_anchorR} (screen {w}x{h}), radius {Radius():F0}px, " +
+                      $"needs {match.RecoverySecondsNeeded:F1} s");
         }
 
         private bool TryScreen(Transform glove, out Vector2 gui)
@@ -214,6 +228,14 @@ namespace SportsMayhem.Boxing
                 var radius = Radius();
                 DrawCircle(_circleL, radius, _inL);
                 DrawCircle(_circleR, radius, _inR);
+
+                // The picture is blurry, so mark exactly where each glove is.
+                var rig = player != null ? player.Character : null;
+                if (rig != null)
+                {
+                    DrawGloveMarker(rig.leftGlove, _inL);
+                    DrawGloveMarker(rig.rightGlove, _inR);
+                }
             }
 
             // Progress bar and time left.
@@ -232,6 +254,15 @@ namespace SportsMayhem.Boxing
             Label(new Rect(0f, h * 0.18f, w, h * 0.08f), seconds.ToString(), _big, seconds <= 3 ? new Color(1f, 0.3f, 0.2f) : Color.white);
             var hint = _circlesActive ? "Put your gloves in the circles and keep them there" : "You're down...";
             Label(new Rect(0f, h * 0.85f, w, h * 0.05f), $"{hint}  ·  needs {match.RecoverySecondsNeeded:F1} s", _small, new Color(1f, 1f, 1f, 0.9f));
+        }
+
+        private void DrawGloveMarker(Transform glove, bool inside)
+        {
+            if (!TryScreen(glove, out var p)) return;
+            var size = UnityEngine.Screen.height * 0.035f;
+            GUI.color = inside ? new Color(0.4f, 1f, 0.5f, 1f) : new Color(1f, 1f, 1f, 0.95f);
+            GUI.DrawTexture(new Rect(p.x - size * 0.5f, p.y - size * 0.5f, size, size), _disk, ScaleMode.StretchToFill, true);
+            GUI.DrawTexture(new Rect(p.x - size * 0.25f, p.y - size * 0.25f, size * 0.5f, size * 0.5f), Texture2D.whiteTexture);
         }
 
         private void DrawCircle(Vector2 center, float radius, bool inside)
@@ -261,7 +292,7 @@ namespace SportsMayhem.Boxing
         // ---------- Generated textures ----------
 
         /// <summary>Transparent in the middle, opaque at the edges.</summary>
-        private static Texture2D MakeVignette(int size)
+        internal static Texture2D MakeVignette(int size)
         {
             var texture = new Texture2D(size, size, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear };
             for (var y = 0; y < size; y++)

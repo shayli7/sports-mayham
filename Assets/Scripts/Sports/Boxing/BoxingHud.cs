@@ -27,7 +27,20 @@ namespace SportsMayhem.Boxing
             public Vector2 position; // 0..1 screen, y down
         }
 
-        private void Awake() => _white = Texture2D.whiteTexture;
+        [Header("Screen cues")]
+        [Tooltip("Red screen edges start below this fraction of health.")]
+        [Range(0.05f, 0.8f)] [SerializeField] private float lowHealthStart = 0.35f;
+        [Tooltip("How strongly the screen grays out when stamina is empty (0..1).")]
+        [Range(0f, 0.8f)] [SerializeField] private float grayMaxAlpha = 0.5f;
+
+        private Texture2D _vignette;
+        private float _lowHealthCue, _tiredCue; // 0..1, smoothed
+
+        private void Awake()
+        {
+            _white = Texture2D.whiteTexture;
+            _vignette = KnockdownRecovery.MakeVignette(128);
+        }
 
         private void OnEnable()
         {
@@ -89,6 +102,20 @@ namespace SportsMayhem.Boxing
 
         private void Update()
         {
+            // Visual cues: red screen edges when health is low, a grayer screen when the arms are tired.
+            var fighting = match != null && !match.PlayerIsDown &&
+                           (match.CurrentPhase == BoxingMatch.Phase.Fighting || match.CurrentPhase == BoxingMatch.Phase.Countdown);
+            var healthFraction = match != null ? match.PlayerHealth / Mathf.Max(match.MaxHealth, 1f) : 1f;
+            var lowHealth = fighting ? Mathf.InverseLerp(lowHealthStart, 0.05f, healthFraction) : 0f;
+            var tired = 0f;
+            if (fighting && match.Stamina != null)
+            {
+                var stamina = match.Stamina;
+                tired = Mathf.InverseLerp(stamina.tiredThreshold, 0f, stamina.Value);
+            }
+            _lowHealthCue = Mathf.MoveTowards(_lowHealthCue, lowHealth, Time.unscaledDeltaTime * 2f);
+            _tiredCue = Mathf.MoveTowards(_tiredCue, tired, Time.unscaledDeltaTime * 1.5f);
+
             for (var i = _popups.Count - 1; i >= 0; i--)
             {
                 var p = _popups[i];
@@ -105,6 +132,7 @@ namespace SportsMayhem.Boxing
             var w = (float)UnityEngine.Screen.width;
             var h = (float)UnityEngine.Screen.height;
 
+            DrawCues(w, h);
             if (feel != null && feel.DamageFlash > 0f) DrawRect(new Rect(0, 0, w, h), new Color(1f, 0f, 0f, 0.35f * feel.DamageFlash));
 
             // Calibration draws its own UI until it's done.
@@ -237,6 +265,25 @@ namespace SportsMayhem.Boxing
             DrawRect(new Rect(x + size * 0.15f, y, size, size), defense.RightGuard ? on : off);
             Label(new Rect(x - size * 4f, y - size * 0.9f, size * 8f, size * 0.9f), "GUARD", _small,
                 defense.Stance == GuardStance.Open ? new Color(1f, 1f, 1f, 0.5f) : on);
+        }
+
+        /// <summary>Red screen edges (pulsing faster as health drops) and a gray veil when stamina is low.</summary>
+        private void DrawCues(float w, float h)
+        {
+            if (_tiredCue > 0.01f)
+            {
+                // A translucent gray over the picture takes the color and contrast out of it.
+                DrawRect(new Rect(0f, 0f, w, h), new Color(0.5f, 0.5f, 0.52f, grayMaxAlpha * _tiredCue));
+            }
+            if (_lowHealthCue > 0.01f)
+            {
+                var beatSpeed = Mathf.Lerp(4f, 9f, _lowHealthCue);
+                var beat = 0.75f + 0.25f * Mathf.Pow(Mathf.Max(0f, Mathf.Sin(Time.unscaledTime * beatSpeed)), 2f);
+                var saved = GUI.color;
+                GUI.color = new Color(0.9f, 0.05f, 0.05f, Mathf.Clamp01(_lowHealthCue * beat));
+                GUI.DrawTexture(new Rect(0f, 0f, w, h), _vignette, ScaleMode.StretchToFill, true);
+                GUI.color = saved;
+            }
         }
 
         /// <summary>The three judges' cards: this round's score and each judge's running total.</summary>
