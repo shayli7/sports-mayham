@@ -102,6 +102,11 @@ namespace SportsMayhem.Boxing
         public BoxingOpponent Opponent => opponent;
         public DefenseDetector Defense => defense;
         public KnockoutType Ending { get; private set; }
+        /// <summary>The three judges' cards, one per finished round.</summary>
+        public IReadOnlyList<RoundScorecard> Scorecards => _scorecards;
+        public RoundScorecard LastScorecard => _scorecards.Count > 0 ? _scorecards[_scorecards.Count - 1] : null;
+        /// <summary>Set after round 3 when the fight goes to the judges.</summary>
+        public JudgeDecision? Decision { get; private set; }
         /// <summary>Knockdowns each boxer has taken in the current round (TKO at the limit).</summary>
         public int PlayerKnockdownsThisRound => _playerKdRound;
         public int OpponentKnockdownsThisRound => _opponentKdRound;
@@ -127,6 +132,7 @@ namespace SportsMayhem.Boxing
 
         public event Action<Punch, HitResult> PlayerPunchResolved;
         public event Action<OpponentAttack, DefenseOutcome, float> OpponentAttackResolved;
+        public event Action<RoundScorecard> RoundScored;
         public event Action<Hand> BlockBroken;
         public event Action<float> PlayerStunnedFor;
         public event Action PlayerCaughtWinding; // seconds
@@ -139,6 +145,8 @@ namespace SportsMayhem.Boxing
         private int _playerKdRound, _opponentKdRound, _opponentKdTotal, _breaksPassed;
         private readonly List<int> _playerKdRounds = new List<int>();
         private bool _opponentStaysDown;
+        private readonly List<RoundScorecard> _scorecards = new List<RoundScorecard>();
+        private BoxingStats _roundStartStats = new BoxingStats();
 
         /// <summary>Stuns the player: no punches, no blocks, no dodges until it ends. A longer stun is never shortened.</summary>
         public void StunPlayer(float seconds)
@@ -224,6 +232,8 @@ namespace SportsMayhem.Boxing
             Stats.Reset();
             _playerKdRound = _opponentKdRound = _opponentKdTotal = _breaksPassed = 0;
             _playerKdRounds.Clear();
+            _scorecards.Clear();
+            Decision = null;
             Ending = KnockoutType.None;
             stamina.Reset();
             leftBlock.Reset();
@@ -244,6 +254,7 @@ namespace SportsMayhem.Boxing
             CurrentPhase = Phase.Countdown;
             PhaseTimeLeft = countdownSeconds;
             RoundTimeLeft = roundSeconds;
+            _roundStartStats = Stats.Clone(); // the judges score what happens from here to the bell
             stamina.Reset(); // fresh arms every round
             leftBlock.Reset();
             rightBlock.Reset();
@@ -481,13 +492,23 @@ namespace SportsMayhem.Boxing
             opponent.SetFighting(false);
             RoundEnded?.Invoke();
 
+            // Three judges score the round (10-point must system).
+            var card = BoxingJudges.ScoreRound(Round, Stats.Minus(_roundStartStats), Round * 1009 + Stats.punchesThrown);
+            _scorecards.Add(card);
+            RoundScored?.Invoke(card);
+
             if (Round >= rounds)
             {
-                // Decision on points: knockdowns first, then damage dealt.
-                var diff = (Stats.knockdownsScored - Stats.knockdownsTaken) * 1000f + (Stats.damageDealt - Stats.damageTaken);
-                if (diff > 0.5f) EndMatch(Result.Win, "Won on points");
-                else if (diff < -0.5f) EndMatch(Result.Loss, "Lost on points");
-                else EndMatch(Result.Draw, "Draw");
+                // The fight goes to the judges: whoever most judges' totals favor wins.
+                var decision = BoxingJudges.Decide(_scorecards);
+                Decision = decision;
+                var totals = new string[BoxingJudges.Count];
+                for (var judge = 0; judge < totals.Length; judge++)
+                {
+                    BoxingJudges.Total(_scorecards, judge, out var p, out var o);
+                    totals[judge] = $"{p}-{o}";
+                }
+                EndMatch(decision.result, $"{decision.description}  ({string.Join(", ", totals)})");
                 return;
             }
 
@@ -519,6 +540,26 @@ namespace SportsMayhem.Boxing
         public int blocks, partialBlocks, dodges, timesHit;
         public int knockdownsScored, knockdownsTaken;
         public float damageDealt, damageTaken;
+
+        public BoxingStats Clone() => (BoxingStats)MemberwiseClone();
+
+        /// <summary>What happened between <paramref name="earlier"/> and now (this minus earlier).</summary>
+        public BoxingStats Minus(BoxingStats earlier) => new BoxingStats
+        {
+            punchesThrown = punchesThrown - earlier.punchesThrown,
+            punchesLanded = punchesLanded - earlier.punchesLanded,
+            punchesMissed = punchesMissed - earlier.punchesMissed,
+            punchesBlockedByOpponent = punchesBlockedByOpponent - earlier.punchesBlockedByOpponent,
+            counters = counters - earlier.counters,
+            blocks = blocks - earlier.blocks,
+            partialBlocks = partialBlocks - earlier.partialBlocks,
+            dodges = dodges - earlier.dodges,
+            timesHit = timesHit - earlier.timesHit,
+            knockdownsScored = knockdownsScored - earlier.knockdownsScored,
+            knockdownsTaken = knockdownsTaken - earlier.knockdownsTaken,
+            damageDealt = damageDealt - earlier.damageDealt,
+            damageTaken = damageTaken - earlier.damageTaken,
+        };
 
         public float Accuracy => punchesThrown > 0 ? (float)punchesLanded / punchesThrown : 0f;
 

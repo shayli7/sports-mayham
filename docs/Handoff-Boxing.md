@@ -11,6 +11,11 @@ FPS from dim light; all of those were fixed). It has **not** been tested on a ph
 compile-checked against hand-written stand-ins for the Unity and MediaPipe APIs, and the pure maths was tested separately.
 Treat every number below as a first guess to tune.
 
+## Judges (newest)
+`BoxingJudges` (static) + `BoxingMatch.Scorecards`. After every round three judges score it with the professional **10-point must system**: round winner 10, loser 9; a knockdown costs the loser one more point (10-8); two knockdowns, or one knockdown in a round the winner clearly dominated, 10-7 (the lowest); a clearly dominant round without a knockdown is 10-8; a round with no action is 10-10.
+Each judge rates the round from stats of that round only (damage, punches landed, counters, aggression, defense, knockdowns) with different weights (judge 1 favors damage, judge 3 accuracy and defense) and a small personal error (+-6%, seeded by round), so close rounds can split. Not scored: rounds ended by a knockout.
+Shown after each round (during the break and the next countdown) and in the results. After round 3 the winner is whoever most judges' totals favor, named like a real decision: unanimous (3-0), split (2-1), majority (2-0, or 2-0 with one even); one judge for a boxer and two even is a majority draw. This replaces the old points formula. Weights and thresholds are constants at the top of `BoxingJudges.cs`.
+
 ## Knockdowns and knockouts (newest)
 Not compiled or run in Unity yet; all numbers are Inspector fields on `Boxing Match` ("Knockdowns and knockouts") and are first guesses. Regenerate the scene (adds `Knockdown Recovery`).
 Three ways to end a fight by knockout, for either boxer (`BoxingMatch.Ending`):
@@ -47,7 +52,7 @@ Renamed Inspector fields on `Boxing Match`: `Clean Block Leak` / `Partial Block 
 
 ## How a match plays
 - Third-person camera behind the player's robot (see-through body, solid gloves), opponent robot in front, ring around.
-- 3 rounds x 60 s, 6 s break (+20 health each). Health 100 each. Health 0 = knockdown (see "Knockdowns and knockouts"). After round 3: points decision (knockdowns first, then damage dealt).
+- 3 rounds x 60 s, 6 s break (+20 health each). Health 100 each. Health 0 = knockdown (see "Knockdowns and knockouts"). After round 3: the judges decide (see "Judges").
 - Player moves: punches (jab/cross = straight, hooks, uppercuts, head or body), **guard** (both hands up at the face), **dodge** (step aside or duck).
 - The opponent **telegraphs** every attack (wind-up with a glowing glove and a "!" for 0.6 to 1.1 s), then strikes, then stays open for a **counter** (x1.5 damage). Hitting during the wind-up interrupts it (x1.2) and stuns it 1.25 s.
 - Several clean hits in a row stagger the opponent; it guards more when punched repeatedly.

@@ -129,7 +129,8 @@ namespace SportsMayhem.Boxing
                 case BoxingMatch.Phase.Countdown:
                     var n = Mathf.CeilToInt(match.PhaseTimeLeft);
                     Center(n > 0 ? $"Round {match.Round}\n{n}" : "FIGHT!", _big, h * 0.3f, Color.white);
-                    DrawHowTo(w, h);
+                    if (match.LastScorecard != null) DrawScorecards(w, h, h * 0.52f); // the last round's scores stay up during the countdown
+                    else DrawHowTo(w, h);
                     break;
                 case BoxingMatch.Phase.Fighting:
                     DrawWarning();
@@ -145,7 +146,8 @@ namespace SportsMayhem.Boxing
                     }
                     break;
                 case BoxingMatch.Phase.RoundBreak:
-                    Center($"End of round {match.Round - 1}\nNext round in {Mathf.CeilToInt(match.PhaseTimeLeft)}", _medium, h * 0.3f, Color.white);
+                    Center($"End of round {match.Round - 1}\nNext round in {Mathf.CeilToInt(match.PhaseTimeLeft)}", _medium, h * 0.2f, Color.white);
+                    DrawScorecards(w, h, h * 0.4f);
                     break;
             }
 
@@ -237,6 +239,36 @@ namespace SportsMayhem.Boxing
                 defense.Stance == GuardStance.Open ? new Color(1f, 1f, 1f, 0.5f) : on);
         }
 
+        /// <summary>The three judges' cards: this round's score and each judge's running total.</summary>
+        private void DrawScorecards(float w, float h, float top)
+        {
+            var card = match.LastScorecard;
+            if (card == null) return;
+            var row = Mathf.Max(20f, h * 0.05f);
+            var panelW = w * 0.56f;
+            var left = (w - panelW) * 0.5f;
+            DrawRect(new Rect(left, top, panelW, row * 5.4f), new Color(0f, 0f, 0f, 0.6f));
+
+            var col = panelW / 4f;
+            Label(new Rect(left, top + row * 0.1f, panelW, row), $"JUDGES' SCORES - ROUND {card.round}", _small, new Color(1f, 0.85f, 0.2f));
+            var heading = top + row * 1.1f;
+            Label(new Rect(left + col, heading, col, row), "YOU", _small, new Color(0.4f, 0.8f, 1f));
+            Label(new Rect(left + col * 2f, heading, col, row), "ROBO", _small, new Color(0.8f, 0.5f, 1f));
+            Label(new Rect(left + col * 3f, heading, col, row), "TOTAL", _small, new Color(1f, 1f, 1f, 0.7f));
+            for (var judge = 0; judge < BoxingJudges.Count; judge++)
+            {
+                var y = top + row * (2.2f + judge * 1.05f);
+                var score = card.judges[judge];
+                BoxingJudges.Total(match.Scorecards, judge, out var totalP, out var totalO);
+                var win = new Color(0.5f, 1f, 0.5f);
+                var rest = new Color(1f, 1f, 1f, 0.85f);
+                Label(new Rect(left, y, col, row), BoxingJudges.Names[judge], _small, rest);
+                Label(new Rect(left + col, y, col, row), score.player.ToString(), _small, score.player > score.opponent ? win : rest);
+                Label(new Rect(left + col * 2f, y, col, row), score.opponent.ToString(), _small, score.opponent > score.player ? win : rest);
+                Label(new Rect(left + col * 3f, y, col, row), $"{totalP} - {totalO}", _small, totalP > totalO ? win : totalO > totalP ? new Color(1f, 0.55f, 0.5f) : rest);
+            }
+        }
+
         private void DrawHowTo(float w, float h)
         {
             Center("Punch: jab, cross, hooks, uppercuts  ·  Block: both hands up at your face  ·  Dodge: step aside or duck\n" +
@@ -276,6 +308,18 @@ namespace SportsMayhem.Boxing
                    $"Your blocks: {s.blocks} clean, {s.partialBlocks} partial    Dodges: {s.dodges}    Times hit: {s.timesHit}\n" +
                    $"Knockdowns: {s.knockdownsScored} scored, {s.knockdownsTaken} taken",
                 _small, h * 0.36f, Color.white);
+
+            if (match.Scorecards.Count > 0 && match.Decision.HasValue)
+            {
+                var lines = new System.Text.StringBuilder();
+                for (var judge = 0; judge < BoxingJudges.Count; judge++)
+                {
+                    BoxingJudges.Total(match.Scorecards, judge, out var p, out var o);
+                    lines.Append($"{BoxingJudges.Names[judge]}: {p} - {o}  ({(p > o ? "you" : o > p ? "robo" : "even")})");
+                    if (judge < BoxingJudges.Count - 1) lines.Append("    ");
+                }
+                Center(lines.ToString(), _small, h * 0.55f, new Color(1f, 1f, 1f, 0.9f));
+            }
 
             var bw = w * 0.25f;
             var bh = h * 0.12f;
