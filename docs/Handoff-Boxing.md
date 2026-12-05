@@ -11,7 +11,13 @@ FPS from dim light; all of those were fixed). It has **not** been tested on a ph
 compile-checked against hand-written stand-ins for the Unity and MediaPipe APIs, and the pure maths was tested separately.
 Treat every number below as a first guess to tune.
 
-## Judges (newest)
+## Low guards (newest)
+Guards now have a height (`GuardHeight` High/Low). **Player**: a hand counts as a *low guard* when it is in the zone under the high zone (from 0.25 down to 1.2 shoulder widths below the shoulders, 0.65 either side of the shoulder center; hands hanging at the sides are outside it), slow, held 0.1 s (`DefenseDetector.LeftLowGuard`, `GuardedWithin(hand, s, height)`, debug view draws the zone in orange). A hand is high or low, never both.
+**Opponent attacks** now go to the head or the body (`BoxingOpponent.PendingHeight`; body attacks wind up and strike at belly height). It aims where you are open: body 70% against a high guard, 15% against a low guard, 40% when open. The warning says "HEAD SHOT: BLOCK HIGH" or "BODY SHOT: BLOCK LOW".
+**Blocking** only counts if the guard height matches the attack; the wrong height is a hit with 80% damage (`Wrong Guard Damage`).
+**Opponent guard** (`BoxingOpponent.CurrentGuard`): when it guards it picks a height, matching where you have been punching with `Guard Read Chance` (easy 40%, normal 55%, hard 70%), otherwise a coin flip. A guard at the right height blocks straights and uppercuts (hooks get 40% through); the wrong height takes 80% damage.
+
+## Judges
 `BoxingJudges` (static) + `BoxingMatch.Scorecards`. After every round three judges score it with the professional **10-point must system**: round winner 10, loser 9; a knockdown costs the loser one more point (10-8); two knockdowns, or one knockdown in a round the winner clearly dominated, 10-7 (the lowest); a clearly dominant round without a knockdown is 10-8; a round with no action is 10-10.
 Each judge rates the round from stats of that round only (damage, punches landed, counters, aggression, defense, knockdowns) with different weights (judge 1 favors damage, judge 3 accuracy and defense) and a small personal error (+-6%, seeded by round), so close rounds can split. Not scored: rounds ended by a knockout.
 Shown after each round (during the break and the next countdown) and in the results. After round 3 the winner is whoever most judges' totals favor, named like a real decision: unanimous (3-0), split (2-1), majority (2-0, or 2-0 with one even); one judge for a boxer and two even is a majority draw. This replaces the old points formula. Weights and thresholds are constants at the top of `BoxingJudges.cs`.

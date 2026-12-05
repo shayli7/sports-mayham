@@ -92,7 +92,7 @@ namespace SportsMayhem.Boxing
             _lastOpponentState = state;
 
             var defense = match != null ? match.Defense : null;
-            if (player != null && defense != null) player.SetGloveHighlight(defense.LeftGuard, defense.RightGuard);
+            if (player != null && defense != null) player.SetGloveHighlight(defense.LeftGuard || defense.LeftLowGuard, defense.RightGuard || defense.RightLowGuard);
         }
 
         private void OnPlayerPunch(Punch punch, HitResult result)

@@ -44,11 +44,13 @@ namespace SportsMayhem.Boxing
             [Tooltip("Seconds the opponent stays open after attacking.")]
             public float recoverTime = 0.8f;
             public float damage = 10f;
+            [Tooltip("Chance that its guard height matches where the player has been punching (otherwise a coin flip).")]
+            [Range(0f, 1f)] public float guardReadChance = 0.55f;
         }
 
-        [SerializeField] private Tuning easy = new Tuning { windUp = 1.1f, thinkTime = new Vector2(1.6f, 2.6f), attackChance = 0.45f, recoverTime = 1f, damage = 7f };
+        [SerializeField] private Tuning easy = new Tuning { windUp = 1.1f, thinkTime = new Vector2(1.6f, 2.6f), attackChance = 0.45f, recoverTime = 1f, damage = 7f, guardReadChance = 0.4f };
         [SerializeField] private Tuning normal = new Tuning();
-        [SerializeField] private Tuning hard = new Tuning { windUp = 0.6f, thinkTime = new Vector2(0.8f, 1.6f), attackChance = 0.7f, recoverTime = 0.6f, damage = 13f };
+        [SerializeField] private Tuning hard = new Tuning { windUp = 0.6f, thinkTime = new Vector2(0.8f, 1.6f), attackChance = 0.7f, recoverTime = 0.6f, damage = 13f, guardReadChance = 0.7f };
 
         [Header("Damage taken from the player's punches")]
         [Tooltip("Seconds the opponent is stunned when a hit interrupts its wind-up (it is open to counters meanwhile).")]
@@ -59,6 +61,15 @@ namespace SportsMayhem.Boxing
         [SerializeField] private float maxPunchDamage = 12f;
         [SerializeField] private float hookMultiplier = 1.15f;
         [SerializeField] private float uppercutMultiplier = 1.3f;
+
+        [Tooltip("Damage multiplier when the opponent is guarding but at the wrong height for the punch (high guard vs body shot, low guard vs head shot).")]
+        [Range(0f, 1f)] [SerializeField] private float wrongGuardDamage = 0.8f;
+        [Tooltip("Chance of a body attack when the player holds a high guard.")]
+        [Range(0f, 1f)] [SerializeField] private float bodyAttackVsHighGuard = 0.7f;
+        [Tooltip("Chance of a body attack when the player holds a low guard.")]
+        [Range(0f, 1f)] [SerializeField] private float bodyAttackVsLowGuard = 0.15f;
+        [Tooltip("Chance of a body attack when the player's guard is open.")]
+        [Range(0f, 1f)] [SerializeField] private float bodyAttackVsOpen = 0.4f;
 
         [Header("Hitboxes (what the player's glove must reach)")]
         [Tooltip("Head hitbox size in meters (X/Y across, Z front-to-back).")]
@@ -77,6 +88,10 @@ namespace SportsMayhem.Boxing
 
         public State CurrentState { get; private set; } = State.Inactive;
         public OpponentAttack PendingAttack { get; private set; }
+        /// <summary>Whether the current attack goes to the head (block high) or the body (block low).</summary>
+        public GuardHeight PendingHeight { get; private set; } = GuardHeight.High;
+        /// <summary>Where the opponent's own guard is while it guards.</summary>
+        public GuardHeight CurrentGuard { get; private set; } = GuardHeight.High;
         /// <summary>0..1 progress of the current wind-up (for the warning UI).</summary>
         public float WindUpProgress => CurrentState == State.WindUp ? Mathf.Clamp01(_stateTime / _tuning.windUp) : 0f;
         public Vector3 HeadPosition => _head != null ? _head.TransformPoint(new Vector3(0f, 0.15f, 0f)) : transform.position;
@@ -90,6 +105,8 @@ namespace SportsMayhem.Boxing
         private int _recentHits;
         private float _recentHitTimer;
         private float _extraGuardChance;
+        private PunchTarget _lastPlayerTarget = PunchTarget.Head;
+        private bool _playerGuardsHigh, _playerGuardsLow;
 
         private CharacterRig _rig;
         private Transform _root, _head, _leftGlove, _rightGlove;
@@ -106,6 +123,8 @@ namespace SportsMayhem.Boxing
         // Glove poses in local space (+z towards the player).
         private static readonly Vector3 GuardLeft = new Vector3(-0.12f, 0.22f, 0.22f);
         private static readonly Vector3 GuardRight = new Vector3(0.12f, 0.22f, 0.22f);
+        private static readonly Vector3 GuardLowLeft = new Vector3(-0.14f, -0.2f, 0.26f);
+        private static readonly Vector3 GuardLowRight = new Vector3(0.14f, -0.2f, 0.26f);
         private static readonly Vector3 IdleLeft = new Vector3(-0.2f, 0.05f, 0.3f);
         private static readonly Vector3 IdleRight = new Vector3(0.2f, 0.05f, 0.3f);
         private static readonly Vector3 LowLeft = new Vector3(-0.28f, -0.25f, 0.15f);
@@ -135,6 +154,13 @@ namespace SportsMayhem.Boxing
             }
         }
 
+        /// <summary>The match tells the opponent how the player is guarding, so it can aim where the player is open.</summary>
+        public void ObservePlayerGuard(bool high, bool low)
+        {
+            _playerGuardsHigh = high;
+            _playerGuardsLow = low;
+        }
+
         public void KnockDown() => Enter(State.KnockedDown, 0f);
 
         public void GetUp()
@@ -157,10 +183,14 @@ namespace SportsMayhem.Boxing
             var typeMultiplier = punch.type == PunchType.Straight ? 1f : punch.type == PunchType.Hook ? hookMultiplier : uppercutMultiplier;
             var damage = Mathf.Lerp(minPunchDamage, maxPunchDamage, punch.power) * typeMultiplier;
 
+            _lastPlayerTarget = punch.target;
+            var guarding = CurrentState == State.Guarding;
+            var covered = guarding && (punch.target == PunchTarget.Head ? CurrentGuard == GuardHeight.High : CurrentGuard == GuardHeight.Low);
+
             HitResult result;
-            if (CurrentState == State.Guarding && punch.target == PunchTarget.Head)
+            if (covered)
             {
-                // A high guard stops straights and uppercuts; hooks partly get around it.
+                // A guard at the right height stops straights and uppercuts; hooks partly get around it.
                 result = punch.type == PunchType.Hook
                     ? new HitResult(HitOutcome.Hit, damage * 0.4f)
                     : new HitResult(HitOutcome.Blocked, 0f);
@@ -175,7 +205,7 @@ namespace SportsMayhem.Boxing
             }
             else
             {
-                result = new HitResult(HitOutcome.Hit, punch.target == PunchTarget.Body && CurrentState == State.Guarding ? damage * 0.7f : damage);
+                result = new HitResult(HitOutcome.Hit, guarding ? damage * wrongGuardDamage : damage); // guarding at the wrong height
             }
 
             React(result, punch);
@@ -267,10 +297,19 @@ namespace SportsMayhem.Boxing
             {
                 var pick = Random.Range(0, 3);
                 PendingAttack = pick == 0 ? OpponentAttack.LeftHook : pick == 1 ? OpponentAttack.RightHook : OpponentAttack.Straight;
+
+                // Aim where the player is open: body against a high guard, head against a low one.
+                var bodyChance = _playerGuardsHigh && !_playerGuardsLow ? bodyAttackVsHighGuard
+                    : _playerGuardsLow && !_playerGuardsHigh ? bodyAttackVsLowGuard
+                    : bodyAttackVsOpen;
+                PendingHeight = Random.value < bodyChance ? GuardHeight.Low : GuardHeight.High;
                 Enter(State.WindUp, _tuning.windUp);
             }
             else if (roll < 0.85f)
             {
+                // Guard where the player has been punching lately (sometimes guessing wrong).
+                var expected = _lastPlayerTarget == PunchTarget.Body ? GuardHeight.Low : GuardHeight.High;
+                CurrentGuard = Random.value < _tuning.guardReadChance ? expected : (Random.value < 0.5f ? GuardHeight.High : GuardHeight.Low);
                 Enter(State.Guarding, ThinkTime());
             }
             else
@@ -354,10 +393,11 @@ namespace SportsMayhem.Boxing
         private Vector3 StrikePointLocal(float t)
         {
             var attackingLeft = PendingAttack == OpponentAttack.LeftHook || PendingAttack == OpponentAttack.Straight;
+            var drop = PendingHeight == GuardHeight.Low ? -0.55f : 0f; // body attacks go to the player's belly
             var from = PendingAttack == OpponentAttack.Straight
-                ? new Vector3(attackingLeft ? -0.15f : 0.15f, 0.15f, -0.15f)
-                : new Vector3(attackingLeft ? -0.45f : 0.45f, 0.15f, -0.05f);
-            var to = new Vector3(attackingLeft ? -0.05f : 0.05f, 0.24f, 0.75f);
+                ? new Vector3(attackingLeft ? -0.15f : 0.15f, 0.15f + drop, -0.15f)
+                : new Vector3(attackingLeft ? -0.45f : 0.45f, 0.15f + drop, -0.05f);
+            var to = new Vector3(attackingLeft ? -0.05f : 0.05f, 0.24f + drop, 0.75f);
 
             var point = Vector3.Lerp(from, to, t * t);
             if (PendingAttack != OpponentAttack.Straight)
@@ -431,8 +471,8 @@ namespace SportsMayhem.Boxing
             switch (CurrentState)
             {
                 case State.Guarding:
-                    left = GuardLeft;
-                    right = GuardRight;
+                    left = CurrentGuard == GuardHeight.Low ? GuardLowLeft : GuardLeft;
+                    right = CurrentGuard == GuardHeight.Low ? GuardLowRight : GuardRight;
                     break;
 
                 case State.WindUp:

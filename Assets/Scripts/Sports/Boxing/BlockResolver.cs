@@ -66,8 +66,9 @@ namespace SportsMayhem.Boxing
                        (state == BoxingOpponent.State.WindUp && opponent.WindUpProgress >= latchFromWindUp);
             if (late && defense != null)
             {
-                if (LeftInPath && defense.LeftGuard) _latchedLeft = true;
-                if (RightInPath && defense.RightGuard) _latchedRight = true;
+                // Only a guard at the attack's height counts (a high guard doesn't stop a body shot).
+                if (LeftInPath && defense.IsGuarding(Hand.Left, opponent.PendingHeight)) _latchedLeft = true;
+                if (RightInPath && defense.IsGuarding(Hand.Right, opponent.PendingHeight)) _latchedRight = true;
             }
         }
 

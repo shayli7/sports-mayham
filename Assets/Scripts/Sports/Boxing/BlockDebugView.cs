@@ -135,6 +135,17 @@ namespace SportsMayhem.Boxing
             DrawRect(new Rect(box.x, box.yMax - t, box.width, t), color);
             DrawRect(new Rect(box.x, box.y, t, box.height), color);
             DrawRect(new Rect(box.xMax - t, box.y, t, box.height), color);
+            // The low guard zone, right under it.
+            var lowZone = defense.LowGuardZone;
+            var lowMin = ToGui(new Vector2(lowZone.xMin, lowZone.yMax));
+            var lowMax = ToGui(new Vector2(lowZone.xMax, lowZone.yMin));
+            var lowBox = Rect.MinMaxRect(lowMin.x, lowMin.y, lowMax.x, lowMax.y);
+            var lowColor = defense.LowStance == GuardStance.Open ? new Color(1f, 0.5f, 0.1f, 0.9f) : new Color(0.1f, 1f, 0.2f, 0.9f);
+            DrawRect(new Rect(lowBox.x, lowBox.y, lowBox.width, t), lowColor);
+            DrawRect(new Rect(lowBox.x, lowBox.yMax - t, lowBox.width, t), lowColor);
+            DrawRect(new Rect(lowBox.x, lowBox.y, t, lowBox.height), lowColor);
+            DrawRect(new Rect(lowBox.xMax - t, lowBox.y, t, lowBox.height), lowColor);
+            GUI.Label(new Rect(lowBox.x, lowBox.yMax, size * 20f, size * 1.6f), $"Low guard zone: {defense.LowStance}", _label);
             DrawDot(defense.LeftHandPoint, defense.LeftGuard ? Color.green : new Color(0.25f, 0.55f, 1f));
             DrawDot(defense.RightHandPoint, defense.RightGuard ? Color.green : new Color(1f, 0.3f, 0.3f));
             GUI.Label(new Rect(box.x, box.y - size * 1.6f, size * 20f, size * 1.6f), $"Guard zone (camera view): {defense.Stance}", _label);

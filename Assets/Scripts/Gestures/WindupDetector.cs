@@ -81,8 +81,8 @@ namespace SportsMayhem.Gestures
 
         private void HandlePose(PoseFrame pose)
         {
-            Process(pose, _left, defense != null && defense.LeftGuard, Hand.Left);
-            Process(pose, _right, defense != null && defense.RightGuard, Hand.Right);
+            Process(pose, _left, defense != null && (defense.LeftGuard || defense.LeftLowGuard), Hand.Left);
+            Process(pose, _right, defense != null && (defense.RightGuard || defense.RightLowGuard), Hand.Right);
         }
 
         private void Process(PoseFrame pose, HandState state, bool guarding, Hand hand)

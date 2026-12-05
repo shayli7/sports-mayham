@@ -245,8 +245,11 @@ namespace SportsMayhem.Boxing
             if (showDefenseHints)
             {
                 var defense = match.Defense;
-                var ready = defense != null && (defense.Stance != GuardStance.Open || defense.CurrentDodge != Dodge.None);
-                Center(ready ? "Good!" : "BLOCK (hands up) or DODGE (step aside / duck)!", _medium,
+                var height = opponent.PendingHeight;
+                var ready = defense != null && (defense.IsGuarding(Hand.Left, height) || defense.IsGuarding(Hand.Right, height) ||
+                                                defense.CurrentDodge != Dodge.None);
+                var hint = height == GuardHeight.Low ? "BODY SHOT: BLOCK LOW (hands at your belly) or DODGE!" : "HEAD SHOT: BLOCK HIGH (hands at your face) or DODGE!";
+                Center(ready ? "Good!" : hint, _medium,
                     UnityEngine.Screen.height * 0.72f, ready ? new Color(0.4f, 1f, 0.5f) : new Color(1f, 0.85f, 0.2f));
             }
         }
@@ -261,10 +264,14 @@ namespace SportsMayhem.Boxing
             var x = w * 0.5f;
             var on = new Color(0.45f, 1f, 1f, 0.95f);
             var off = new Color(1f, 1f, 1f, 0.2f);
-            DrawRect(new Rect(x - size * 1.15f, y, size, size), defense.LeftGuard ? on : off);
-            DrawRect(new Rect(x + size * 0.15f, y, size, size), defense.RightGuard ? on : off);
-            Label(new Rect(x - size * 4f, y - size * 0.9f, size * 8f, size * 0.9f), "GUARD", _small,
-                defense.Stance == GuardStance.Open ? new Color(1f, 1f, 1f, 0.5f) : on);
+            var low = new Color(1f, 0.7f, 0.25f, 0.95f);
+            DrawRect(new Rect(x - size * 1.15f, y, size, size), defense.LeftGuard ? on : defense.LeftLowGuard ? low : off);
+            DrawRect(new Rect(x + size * 0.15f, y, size, size), defense.RightGuard ? on : defense.RightLowGuard ? low : off);
+            var high = defense.Stance != GuardStance.Open;
+            var lowGuard = defense.LowStance != GuardStance.Open;
+            Label(new Rect(x - size * 4f, y - size * 0.9f, size * 8f, size * 0.9f),
+                high && lowGuard ? "GUARD HIGH + LOW" : high ? "GUARD HIGH" : lowGuard ? "GUARD LOW" : "GUARD", _small,
+                high ? on : lowGuard ? low : new Color(1f, 1f, 1f, 0.5f));
         }
 
         /// <summary>Red screen edges (pulsing faster as health drops) and a gray veil when stamina is low.</summary>
@@ -318,7 +325,7 @@ namespace SportsMayhem.Boxing
 
         private void DrawHowTo(float w, float h)
         {
-            Center("Punch: jab, cross, hooks, uppercuts  ·  Block: both hands up at your face  ·  Dodge: step aside or duck\n" +
+            Center("Punch: jab, cross, hooks, uppercuts  ·  Block: hands up at your face (head shots) or at your belly (body shots)  ·  Dodge: step aside or duck\n" +
                    "Hit the robot right after it attacks for a COUNTER", _small, h * 0.68f, new Color(1f, 1f, 1f, 0.85f));
         }
 

@@ -9,6 +9,9 @@ namespace SportsMayhem.Gestures
 
     public enum GuardStance { Open, LeftOnly, RightOnly, Full }
 
+    /// <summary>Where a guard protects (and where an attack lands): the head, or the body.</summary>
+    public enum GuardHeight { High, Low }
+
     /// <summary>
     /// Defensive stance and dodges.
     ///
@@ -29,6 +32,13 @@ namespace SportsMayhem.Gestures
         [SerializeField] private float zoneAboveNose = 0.6f;
         [Tooltip("How far below the shoulder line a hand may be.")]
         [SerializeField] private float zoneBelowShoulders = 0.25f;
+
+        [Header("Low guard zone (hands in front of the belly, in shoulder widths)")]
+        [Tooltip("How far left/right of the shoulder center a hand may be for a low guard.")]
+        [SerializeField] private float lowZoneHalfWidth = 0.65f;
+        [Tooltip("How far below the shoulder line the low zone reaches (it starts where the high zone ends). " +
+                 "Hands hanging at the sides are outside it, so relaxing your arms is not a guard.")]
+        [SerializeField] private float lowZoneBelowShoulders = 1.2f;
 
         [Header("Guard timing")]
         [Tooltip("m/s. A hand moving faster than this is punching, not guarding.")]
@@ -55,6 +65,10 @@ namespace SportsMayhem.Gestures
         public GuardStance Stance { get; private set; }
         public bool LeftGuard => _left.counted;
         public bool RightGuard => _right.counted;
+        /// <summary>Hand held low in front of the body (protects the body, not the head).</summary>
+        public bool LeftLowGuard => _left.lowCounted;
+        public bool RightLowGuard => _right.lowCounted;
+        public GuardStance LowStance { get; private set; }
         public Dodge CurrentDodge { get; private set; }
 
         /// <summary>Movement away from the player's usual stance, in shoulder widths (x = their right, y = up). For debugging.</summary>
@@ -65,6 +79,7 @@ namespace SportsMayhem.Gestures
 
         /// <summary>Guard zone on the camera image (0..1, y up), for debug drawing.</summary>
         public Rect GuardZone { get; private set; }
+        public Rect LowGuardZone { get; private set; }
         /// <summary>Representative hand points on the camera image (0..1, y up), for debug drawing.</summary>
         public Vector2 LeftHandPoint => _left.point;
         public Vector2 RightHandPoint => _right.point;
@@ -88,6 +103,9 @@ namespace SportsMayhem.Gestures
             public bool counted;       // up long enough to count
             public float upSince = -1f;
             public float lastCountedTime = float.NegativeInfinity;
+            public bool lowUp, lowCounted;
+            public float lowUpSince = -1f;
+            public float lastLowCountedTime = float.NegativeInfinity;
             public float lastSeenTime = float.NegativeInfinity;
             public Vector2 point;
             public bool hasPrevious;
@@ -100,6 +118,21 @@ namespace SportsMayhem.Gestures
         {
             var state = hand == Hand.Left ? _left : _right;
             return state.counted || Time.unscaledTime - state.lastCountedTime <= seconds;
+        }
+
+        /// <summary>Same as <see cref="GuardedWithin(Hand, float)"/> for a high or a low guard.</summary>
+        public bool GuardedWithin(Hand hand, float seconds, GuardHeight height)
+        {
+            if (height == GuardHeight.High) return GuardedWithin(hand, seconds);
+            var state = hand == Hand.Left ? _left : _right;
+            return state.lowCounted || Time.unscaledTime - state.lastLowCountedTime <= seconds;
+        }
+
+        /// <summary>True right now: this hand guards at that height.</summary>
+        public bool IsGuarding(Hand hand, GuardHeight height)
+        {
+            var state = hand == Hand.Left ? _left : _right;
+            return height == GuardHeight.High ? state.counted : state.lowCounted;
         }
 
         private void OnEnable()
@@ -117,10 +150,24 @@ namespace SportsMayhem.Gestures
             var now = Time.unscaledTime;
             var aspect = tracker.ImageAspect;
             var hasZone = TryGetZone(pose, aspect, out var zone, out var unitX, out var unitY);
-            if (hasZone) GuardZone = zone;
+            // The low zone sits right under the high one, centered on the shoulders.
+            var lowZone = default(Rect);
+            if (hasZone)
+            {
+                GuardZone = zone;
+                var shoulders = BodyChecks.ShoulderCenter(pose);
+                lowZone = Rect.MinMaxRect(shoulders.x - lowZoneHalfWidth * unitX, shoulders.y - lowZoneBelowShoulders * unitY,
+                    shoulders.x + lowZoneHalfWidth * unitX, zone.yMin);
+                LowGuardZone = lowZone;
+            }
 
-            UpdateHand(_left, LeftPoints, pose, hasZone, zone, unitX, unitY, now);
-            UpdateHand(_right, RightPoints, pose, hasZone, zone, unitX, unitY, now);
+            UpdateHand(_left, LeftPoints, pose, hasZone, zone, lowZone, unitX, unitY, now);
+            UpdateHand(_right, RightPoints, pose, hasZone, zone, lowZone, unitX, unitY, now);
+
+            LowStance = _left.lowCounted && _right.lowCounted ? GuardStance.Full
+                : _left.lowCounted ? GuardStance.LeftOnly
+                : _right.lowCounted ? GuardStance.RightOnly
+                : GuardStance.Open;
 
             Stance = _left.counted && _right.counted ? GuardStance.Full
                 : _left.counted ? GuardStance.LeftOnly
@@ -151,12 +198,13 @@ namespace SportsMayhem.Gestures
             return true;
         }
 
-        private void UpdateHand(HandGuard hand, PoseJoint[] points, PoseFrame pose, bool hasZone, Rect zone, float unitX, float unitY, float now)
+        private void UpdateHand(HandGuard hand, PoseJoint[] points, PoseFrame pose, bool hasZone, Rect zone, Rect lowZone, float unitX, float unitY, float now)
         {
             // Average of the visible hand points; inside the zone if any point is.
             var sum = Vector2.zero;
             var count = 0;
             var anyInside = false;
+            var anyInsideLow = false;
             if (pose.hasPose)
             {
                 foreach (var joint in points)
@@ -166,6 +214,7 @@ namespace SportsMayhem.Gestures
                     sum += p;
                     count++;
                     if (hasZone && zone.Contains(p)) anyInside = true;
+                    if (hasZone && lowZone.Contains(p)) anyInsideLow = true;
                 }
             }
 
@@ -187,12 +236,13 @@ namespace SportsMayhem.Gestures
                 hand.hasPrevious = true;
                 hand.lastSeenTime = now;
                 hand.up = anyInside && speed <= maxGuardHandSpeed;
+                hand.lowUp = anyInsideLow && !anyInside && speed <= maxGuardHandSpeed; // a hand is high or low, not both
             }
             else
             {
                 // Hand not visible: keep the last state for a moment (hands covering the face often vanish).
                 hand.hasPrevious = false;
-                if (now - hand.lastSeenTime > lostHandMemory) hand.up = false;
+                if (now - hand.lastSeenTime > lostHandMemory) hand.up = hand.lowUp = false;
             }
 
             if (hand.up)
@@ -206,6 +256,18 @@ namespace SportsMayhem.Gestures
                 hand.counted = false;
             }
             if (hand.counted) hand.lastCountedTime = now;
+
+            if (hand.lowUp)
+            {
+                if (hand.lowUpSince < 0f) hand.lowUpSince = now;
+                hand.lowCounted = now - hand.lowUpSince >= holdToCount;
+            }
+            else
+            {
+                hand.lowUpSince = -1f;
+                hand.lowCounted = false;
+            }
+            if (hand.lowCounted) hand.lastLowCountedTime = now;
         }
 
         private void UpdateDodge(PoseFrame pose, float aspect)

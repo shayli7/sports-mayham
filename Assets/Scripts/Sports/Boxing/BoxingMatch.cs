@@ -50,6 +50,8 @@ namespace SportsMayhem.Boxing
         [Range(0f, 1f)] [SerializeField] private float perfectBlockReduction = 0.9f;
         [Tooltip("Fraction of damage a partial block stops (guarding, but no glove in the punch's path).")]
         [Range(0f, 1f)] [SerializeField] private float partialBlockReduction = 0.7f;
+        [Tooltip("Damage multiplier when the player guards at the wrong height for the attack (a little help, not a block).")]
+        [Range(0f, 1f)] [SerializeField] private float wrongGuardDamage = 0.8f;
         [Tooltip("Seconds the player is stunned (no punching, blocking or dodging) when a block breaks.")]
         [SerializeField] private float blockBreakStun = 0.5f;
         [Tooltip("Seconds the player is stunned when an attack lands (not blocked or dodged) while a hand is winding for a punch.")]
@@ -191,6 +193,12 @@ namespace SportsMayhem.Boxing
             // Leaving the picture only stops the game and asks for a recalibration during a match.
             if (calibration != null) calibration.GameInProgress = InMatch;
 
+            // The opponent aims where the player's guard is open.
+            if (opponent != null && defense != null)
+            {
+                opponent.ObservePlayerGuard(defense.Stance != GuardStance.Open, defense.LowStance != GuardStance.Open);
+            }
+
             var dt = Time.deltaTime;
             switch (CurrentPhase)
             {
@@ -328,7 +336,8 @@ namespace SportsMayhem.Boxing
             var stunned = PlayerStunned;
             var rawDamage = damage;
             var blockingHand = Hand.Left;
-            var blockerFound = !stunned && TryPickBlockingHand(out blockingHand);
+            var height = opponent.PendingHeight;
+            var blockerFound = !stunned && TryPickBlockingHand(height, out blockingHand);
             if (stunned)
             {
                 outcome = DefenseOutcome.Hit;
@@ -370,6 +379,12 @@ namespace SportsMayhem.Boxing
             {
                 outcome = DefenseOutcome.Hit;
                 Stats.timesHit++;
+                // Guarding at the wrong height (hands at the face against a body shot, or the reverse) helps a little.
+                var other = height == GuardHeight.High ? GuardHeight.Low : GuardHeight.High;
+                if (defense.GuardedWithin(Hand.Left, guardGraceWindow, other) || defense.GuardedWithin(Hand.Right, guardGraceWindow, other))
+                {
+                    damage *= wrongGuardDamage;
+                }
             }
 
             // Caught mid-punch: an unblocked hit on a winding hand stuns (the punch is cancelled).
@@ -392,10 +407,10 @@ namespace SportsMayhem.Boxing
         /// <summary>
         /// Which guarding hand takes the hit: not a broken one; prefer the glove in the attack's path, then the sturdier block.
         /// </summary>
-        private bool TryPickBlockingHand(out Hand hand)
+        private bool TryPickBlockingHand(GuardHeight height, out Hand hand)
         {
-            var left = !leftBlock.IsBroken && defense.GuardedWithin(Hand.Left, guardGraceWindow);
-            var right = !rightBlock.IsBroken && defense.GuardedWithin(Hand.Right, guardGraceWindow);
+            var left = !leftBlock.IsBroken && defense.GuardedWithin(Hand.Left, guardGraceWindow, height);
+            var right = !rightBlock.IsBroken && defense.GuardedWithin(Hand.Right, guardGraceWindow, height);
             hand = Hand.Left;
             if (!left && !right) return false;
             if (left != right)
