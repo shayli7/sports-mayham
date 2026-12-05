@@ -8,7 +8,7 @@ using UnityEngine.SceneManagement;
 namespace SportsMayhem.Boxing
 {
     /// <summary>
-    /// Boxing rules: pick a difficulty, 3 rounds of 60 s, health, knockdowns (3 = KO), points decision.
+    /// Boxing rules: pick a difficulty, 3 rounds of 90 s, health, knockdowns (3 = KO), points decision.
     /// Uses scaled time, so the tracking-lost pause (Time.timeScale = 0) also stops the match.
     /// </summary>
     public sealed class BoxingMatch : MonoBehaviour
@@ -31,9 +31,9 @@ namespace SportsMayhem.Boxing
 
         [Header("Rules")]
         [SerializeField] private int rounds = 3;
-        [SerializeField] private float roundSeconds = 60f;
+        [SerializeField] private float roundSeconds = 90f;
         [SerializeField] private float breakSeconds = 6f;
-        [SerializeField] private float countdownSeconds = 3f;
+        [SerializeField] private float countdownSeconds = 10f;
         [SerializeField] private float knockdownSeconds = 3.5f;
         [SerializeField] private int knockdownsForKO = 3;
         [SerializeField] private float maxHealth = 100f;
