@@ -246,8 +246,10 @@ namespace SportsMayhem.Boxing
                 case State.Striking:
                     if (_stateTime >= _stateDuration)
                     {
-                        AttackLanded?.Invoke(PendingAttack, _tuning.damage);
+                        // Change state first: the match reacts to the landed attack and may stop the opponent
+                        // (player knocked down or out), which must not be overwritten afterwards.
                         Enter(State.Recovering, _tuning.recoverTime);
+                        AttackLanded?.Invoke(PendingAttack, _tuning.damage);
                     }
                     break;
 
