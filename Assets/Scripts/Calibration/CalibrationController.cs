@@ -43,7 +43,10 @@ namespace SportsMayhem.Calibration
         [SerializeField] private float pauseAfter = 0.5f;
         [Tooltip("Seconds from the moment the player's face leaves the picture until the game stops. This includes the face check's own " +
                  "forgiveness (Grace Seconds on Player Presence), so the game stops this long after the face is really gone.")]
-        [SerializeField] private float faceLossGrace = 2.5f;
+        [SerializeField] private float faceLossGrace = 4f;
+        [Tooltip("Only recalibrate after a lost face if the player was away at least this long (seconds since the game stopped). " +
+                 "A shorter absence just resumes: the player has probably not moved.")]
+        [SerializeField] private float recalibrateIfAwayFor = 5f;
         [Tooltip("How long tracking must be good again before the game resumes.")]
         [SerializeField] private float resumeAfter = 1f;
 
@@ -73,6 +76,7 @@ namespace SportsMayhem.Calibration
         public bool PausedForFace => IsPaused && _faceLost;
 
         private bool _faceLost;
+        private float _faceLostSeconds;
         private bool _includeTPose = true;
 
         // While getting in position we also note where the player stands (used when the T-pose is skipped).
@@ -244,19 +248,28 @@ namespace SportsMayhem.Calibration
                     ? Mathf.Max(0f, faceLossGrace - (presence != null ? presence.GraceSeconds : 0f))
                     : pauseAfter;
                 if (!IsPaused && _issueTimer >= pauseDelay) SetPaused(true);
-                if (faceIssue && IsPaused) _faceLost = true;
+                if (faceIssue && IsPaused)
+                {
+                    _faceLost = true;
+                    _faceLostSeconds += dt;
+                }
             }
             else
             {
                 _issueTimer = 0f;
                 _goodTimer += dt;
-                if (!IsPaused) _faceLost = false;
+                if (!IsPaused)
+                {
+                    _faceLost = false;
+                    _faceLostSeconds = 0f;
+                }
                 else if (_goodTimer >= resumeAfter)
                 {
                     // Back in view. After leaving the picture the player has probably moved, so they recalibrate first.
-                    if (_faceLost && recalibrateAfterFaceLoss && inMatch) BeginCalibration();
+                    if (_faceLost && recalibrateAfterFaceLoss && inMatch && _faceLostSeconds >= recalibrateIfAwayFor) BeginCalibration();
                     else SetPaused(false);
                     _faceLost = false;
+                    _faceLostSeconds = 0f;
                 }
             }
         }

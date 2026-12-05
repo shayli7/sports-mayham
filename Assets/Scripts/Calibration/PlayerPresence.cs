@@ -21,13 +21,13 @@ namespace SportsMayhem.Calibration
         [Tooltip("Faces narrower than this (fraction of the picture's width) are ignored as too small or too far away.")]
         [Range(0.01f, 0.3f)] [SerializeField] private float minFaceWidth = 0.04f;
         [Tooltip("The face must be at least this far inside every edge of the picture (fraction of the picture).")]
-        [Range(0f, 0.1f)] [SerializeField] private float edgeMargin = 0.02f;
+        [Range(0f, 0.1f)] [SerializeField] private float edgeMargin = 0.005f;
         [Tooltip("How far the face may be from where the pose model sees the nose, in face widths.")]
-        [SerializeField] private float maxNoseDistance = 1.5f;
+        [SerializeField] private float maxNoseDistance = 2.2f;
 
         [Header("Timing")]
         [Tooltip("Seconds without a good face before the player counts as out of the picture (turning your head briefly is fine).")]
-        [SerializeField] private float graceSeconds = 1f;
+        [SerializeField] private float graceSeconds = 1.5f;
 
         /// <summary>Seconds without a good face before the player counts as out of the picture.</summary>
         public float GraceSeconds => graceSeconds;

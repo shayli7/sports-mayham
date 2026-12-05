@@ -153,7 +153,7 @@ Guess-level thresholds: raising the guard or arm swings can look like a pull-bac
 5. The hit boxes are generous (0.9 m reach), so the arm-shape rules, not the hitboxes, filter out swipes. If short jabs feel too easy, shrink `Hitbox Reach Towards Player`.
 6. Player stamina exists (`PunchStamina`: drains faster the quicker you punch, -20% damage below half, 0 damage at empty, recovers after 1.5 s of rest); the AI has none and only varies attack type and timing.
 7. UI is IMGUI (placeholder quality). Sounds are generated placeholders. Replace both when art/audio exists.
-8. Face check: turning your head away for more than 1 s stops the game and asks the player to get back in position (see "Shared systems").
+8. Face check (forgiving): the game stops 4 s after the face really leaves the picture (face check grace 1.5 s, edge margin 0.5%, nose distance 2.2 face widths), and the player only has to recalibrate if they were away 5 s or more; shorter absences just resume (see "Shared systems").
 
 ## Shared systems (same in the table tennis game)
 - **Calibration** (`CalibrationController`): first time = get in position + T-pose (measures arm lengths); afterwards only "get back in position". Saved per device (`PlayerCalibration`, PlayerPrefs). Menu **Clear Saved Calibration** forces the full version.
