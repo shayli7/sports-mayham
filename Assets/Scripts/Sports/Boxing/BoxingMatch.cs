@@ -56,6 +56,8 @@ namespace SportsMayhem.Boxing
         [SerializeField] private float windupHitStun = 1.25f;
         [Tooltip("Seconds of tracking lag allowed when checking whether a hand was winding at impact.")]
         [SerializeField] private float windupGraceWindow = 0.1f;
+        [Tooltip("How much durability each absorbed attack takes, as a multiple of its damage (1 = equal to the damage).")]
+        [SerializeField] private float blockDrainMultiplier = 1.5f;
         [SerializeField] private BlockDurability leftBlock = new BlockDurability();
         [SerializeField] private BlockDurability rightBlock = new BlockDurability();
         [Tooltip("Seconds before impact during which a guard still counts (tracking can flicker at impact).")]
@@ -334,7 +336,7 @@ namespace SportsMayhem.Boxing
                 }
 
                 // The block soaks up the attack's full strength; when it runs out it breaks and the player is stunned.
-                if (durability.Absorb(rawDamage, Time.time))
+                if (durability.Absorb(rawDamage * blockDrainMultiplier, Time.time))
                 {
                     BlockBroken?.Invoke(blockingHand);
                     StunPlayer(blockBreakStun);
