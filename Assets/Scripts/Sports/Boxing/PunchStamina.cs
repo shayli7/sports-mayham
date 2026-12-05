@@ -13,9 +13,9 @@ namespace SportsMayhem.Boxing
     public sealed class PunchStamina
     {
         [Tooltip("Stamina cost of a punch thrown after a long pause (fraction of the full meter).")]
-        [Range(0f, 1f)] public float minCost = 0.28f;
+        [Range(0f, 1f)] public float minCost = 0.16f;
         [Tooltip("Stamina cost of a punch thrown right after the previous one.")]
-        [Range(0f, 1f)] public float maxCost = 0.36f;
+        [Range(0f, 1f)] public float maxCost = 0.22f;
         [Tooltip("Cost multiplier for the sloppiest punches (swipes): quality 0 costs this many times more, quality 1 costs normal.")]
         public float sloppyCostMultiplier = 2f;
         [Tooltip("Gap between punches (s) at or below which the cost is the maximum.")]
