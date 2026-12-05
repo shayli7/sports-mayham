@@ -30,7 +30,7 @@ Three mechanics were added after the first playable. **Not compiled or run in Un
 
 | Mechanic | Files | Rules |
 |---|---|---|
-| Punch stamina | `Sports/Boxing/PunchStamina` (plain class, owned by `BoxingMatch`) | Each punch costs 5% of the meter after a pause, up to 16% when thrown right after the previous one (gap <= 0.35 s; >= 1.5 s = cheapest). At or below 50% damage is -20%; at 0 punches deal no damage. Recovery starts 1.5 s after the last punch and speeds up with rest. Refilled each round. HUD bar under the health bar. |
+| Punch stamina | `Sports/Boxing/PunchStamina` (plain class, owned by `BoxingMatch`) | Each punch costs 28% of the meter after a pause, up to 36% when thrown right after the previous one (gap <= 0.35 s; >= 1.5 s = cheapest). At or below 50% damage is -20%; at 0 punches deal no damage. Recovery starts 1.5 s after the last punch and speeds up with rest. Refilled each round. HUD bar under the health bar. |
 | Block durability | `Sports/Boxing/BlockDurability` (one per hand), `BlockResolver.HandInPath` | Perfect block stops 90%, partial 70% (was 95% / 50%). Each hand's block absorbs 40 damage, then breaks: stun 0.5 s. Below half durability the block is 25% less effective. Recovers like stamina; a broken block works again at 25%. Refilled each round. HUD bars L/R BLOCK. |
 | Wind-up stun | `Gestures/WindupDetector`, `BoxingMatch`, `BoxingOpponent` | Player: an unblocked, undodged opponent hit while a hand is winding (pulling back or speeding up) stuns 1.25 s. Opponent: a punch landing during its wind-up stuns it 1.25 s (state Staggered, counters x1.5). |
 
