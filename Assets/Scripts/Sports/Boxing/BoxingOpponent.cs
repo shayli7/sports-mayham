@@ -192,7 +192,8 @@ namespace SportsMayhem.Boxing
 
             var sideways = punch.type == PunchType.Hook ? (punch.hand == Hand.Left ? -1f : 1f) * 0.08f : 0f;
             var upwards = punch.type == PunchType.Uppercut ? 0.08f : 0f;
-            _headKick += new Vector3(sideways, upwards, -0.12f * (0.5f + punch.power));
+            var heavyKick = punch.power > 0.75f ? 1.7f : 1f; // heavy punches snap the head back harder
+            _headKick += new Vector3(sideways, upwards, -0.12f * (0.5f + punch.power)) * heavyKick;
 
             if (result.outcome == HitOutcome.Interrupt)
             {

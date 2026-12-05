@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using SportsMayhem.Calibration;
 using SportsMayhem.Core;
 using SportsMayhem.Gestures;
@@ -17,6 +18,9 @@ namespace SportsMayhem.Boxing
 
         public enum Result { None, Win, Loss, Draw }
 
+        /// <summary>How a fight ended by knockout: 3 knockdowns in a round, one heavy hit, or not beating the count.</summary>
+        public enum KnockoutType { None, TKO, PowerKO, CountOut }
+
         public enum DefenseOutcome { Dodged, Blocked, PartialBlock, Hit }
 
         [SerializeField] private CalibrationController calibration;
@@ -34,8 +38,8 @@ namespace SportsMayhem.Boxing
         [SerializeField] private float roundSeconds = 60f;
         [SerializeField] private float breakSeconds = 6f;
         [SerializeField] private float countdownSeconds = 3f;
-        [SerializeField] private float knockdownSeconds = 3.5f;
-        [SerializeField] private int knockdownsForKO = 3;
+        [Tooltip("Knockdowns of one boxer within one round that end the fight (TKO).")]
+        [SerializeField] private int knockdownsForTKO = 3;
         [SerializeField] private float maxHealth = 100f;
         [Tooltip("Health given back after getting up from a knockdown.")]
         [SerializeField] private float healthAfterKnockdown = 45f;
@@ -57,6 +61,27 @@ namespace SportsMayhem.Boxing
         [Tooltip("Seconds before impact during which a guard still counts (tracking can flicker at impact).")]
         [SerializeField] private float guardGraceWindow = 0.3f;
 
+        [Header("Knockdowns and knockouts")]
+        [Tooltip("A hit of the player with at least this much damage that causes a knockdown is a straight KO.")]
+        [SerializeField] private float koDamage = 14f;
+        [Tooltip("Same for the opponent's hits (its damage is lower, so only its hardest hits can do it).")]
+        [SerializeField] private float opponentKoDamage = 12.5f;
+        [Tooltip("Seconds the player has to get up.")]
+        [SerializeField] private float recoverySeconds = 10f;
+        [Tooltip("Seconds the player must hold both gloves in the circles to get up after a first knockdown (one glove counts half).")]
+        [SerializeField] private float recoveryBaseSeconds = 3f;
+        [Tooltip("Extra seconds needed per knockdown level (see below).")]
+        [SerializeField] private float recoveryExtraSecondsPerLevel = 1.5f;
+        [SerializeField] private float recoveryMaxSeconds = 8f;
+        [Tooltip("How much an earlier round's knockdown still counts: 0.6 = 60% after one break, 36% after two.")]
+        [Range(0f, 1f)] [SerializeField] private float knockdownFadePerBreak = 0.6f;
+        [Tooltip("Seconds the referee counts over the opponent.")]
+        [SerializeField] private float opponentCountSeconds = 6f;
+        [Tooltip("Chance (0..1) that the opponent can't get up grows by this with each of its knockdowns in the match (0, 10%, 20%...).")]
+        [Range(0f, 1f)] [SerializeField] private float opponentFailStep = 0.1f;
+        [Tooltip("On Hard only: each break between rounds lowers the opponent's chance by this much.")]
+        [Range(0f, 1f)] [SerializeField] private float hardBreakRelief = 0.1f;
+
         [Header("Stamina")]
         [SerializeField] private PunchStamina stamina = new PunchStamina();
 
@@ -74,6 +99,24 @@ namespace SportsMayhem.Boxing
         public bool PlayerIsDown { get; private set; }
         public BoxingOpponent Opponent => opponent;
         public DefenseDetector Defense => defense;
+        public KnockoutType Ending { get; private set; }
+        /// <summary>Knockdowns each boxer has taken in the current round (TKO at the limit).</summary>
+        public int PlayerKnockdownsThisRound => _playerKdRound;
+        public int OpponentKnockdownsThisRound => _opponentKdRound;
+        public int KnockdownsForTKO => knockdownsForTKO;
+        /// <summary>0..1 progress of getting up (player). 1 = on his feet.</summary>
+        public float RecoveryProgress { get; private set; }
+        /// <summary>Weighted count of the player's knockdowns (this one counts 1, earlier rounds less). 1 = easiest.</summary>
+        public float RecoveryLevel { get; private set; } = 1f;
+        /// <summary>Seconds with both gloves in the circles needed to get up.</summary>
+        public float RecoverySecondsNeeded { get; private set; } = 3f;
+        public float RecoverySeconds => recoverySeconds;
+        /// <summary>0..1 how hard this recovery is (circle size and speed).</summary>
+        public float RecoveryDifficulty => Mathf.Clamp01((RecoveryLevel - 1f) / 3f);
+        public float OpponentCountSeconds => opponentCountSeconds;
+        /// <summary>Chance (0..1) the opponent can't get up from its next knockdown.</summary>
+        public float OpponentFailChance => OpponentFailChanceFor(_opponentKdTotal + 1);
+
         public PunchStamina Stamina => stamina;
         public BlockDurability BlockOf(Hand hand) => hand == Hand.Left ? leftBlock : rightBlock;
         public bool PlayerStunned => Time.time < _stunnedUntil;
@@ -91,6 +134,9 @@ namespace SportsMayhem.Boxing
         public event Action MatchEnded;
 
         private float _stunnedUntil = float.NegativeInfinity;
+        private int _playerKdRound, _opponentKdRound, _opponentKdTotal, _breaksPassed;
+        private readonly List<int> _playerKdRounds = new List<int>();
+        private bool _opponentStaysDown;
 
         /// <summary>Stuns the player: no punches, no blocks, no dodges until it ends. A longer stun is never shortened.</summary>
         public void StunPlayer(float seconds)
@@ -147,7 +193,16 @@ namespace SportsMayhem.Boxing
 
                 case Phase.Knockdown:
                     PhaseTimeLeft -= dt;
-                    if (PhaseTimeLeft <= 0f) GetUpFromKnockdown();
+                    if (PlayerIsDown)
+                    {
+                        if (RecoveryProgress >= 1f) GetUpFromKnockdown();
+                        else if (PhaseTimeLeft <= 0f) EndMatch(Result.Loss, "Didn't beat the count", KnockoutType.CountOut);
+                    }
+                    else if (PhaseTimeLeft <= 0f)
+                    {
+                        if (_opponentStaysDown) EndMatch(Result.Win, "The robot didn't get up!", KnockoutType.CountOut);
+                        else GetUpFromKnockdown();
+                    }
                     break;
 
                 case Phase.RoundBreak:
@@ -165,6 +220,9 @@ namespace SportsMayhem.Boxing
             PlayerHealth = OpponentHealth = maxHealth;
             Round = 1;
             Stats.Reset();
+            _playerKdRound = _opponentKdRound = _opponentKdTotal = _breaksPassed = 0;
+            _playerKdRounds.Clear();
+            Ending = KnockoutType.None;
             stamina.Reset();
             leftBlock.Reset();
             rightBlock.Reset();
@@ -233,7 +291,7 @@ namespace SportsMayhem.Boxing
             OpponentHealth = Mathf.Max(0f, OpponentHealth - result.damage);
             PlayerPunchResolved?.Invoke(punch, result);
 
-            if (OpponentHealth <= 0f) StartKnockdown(opponentDown: true);
+            if (OpponentHealth <= 0f) StartKnockdown(opponentDown: true, powerKo: result.damage >= koDamage);
         }
 
         private void HandleOpponentAttack(OpponentAttack attack, float damage)
@@ -302,7 +360,7 @@ namespace SportsMayhem.Boxing
                       $"x {defense.Shift.x:F2} y {defense.Shift.y:F2}, guard {defense.Stance})");
             OpponentAttackResolved?.Invoke(attack, outcome, damage);
 
-            if (PlayerHealth <= 0f) StartKnockdown(opponentDown: false);
+            if (PlayerHealth <= 0f) StartKnockdown(opponentDown: false, powerKo: outcome == DefenseOutcome.Hit && damage >= opponentKoDamage);
         }
 
         /// <summary>
@@ -333,26 +391,74 @@ namespace SportsMayhem.Boxing
             return true;
         }
 
-        private void StartKnockdown(bool opponentDown)
+        private void StartKnockdown(bool opponentDown, bool powerKo)
         {
             CurrentPhase = Phase.Knockdown;
-            PhaseTimeLeft = knockdownSeconds;
             PlayerIsDown = !opponentDown;
 
             if (opponentDown)
             {
                 Stats.knockdownsScored++;
+                _opponentKdRound++;
+                _opponentKdTotal++;
                 opponent.KnockDown();
             }
             else
             {
                 Stats.knockdownsTaken++;
+                _playerKdRound++;
+                _playerKdRounds.Add(Round);
                 opponent.SetFighting(false);
             }
             Knockdown?.Invoke(opponentDown);
 
-            if (Stats.knockdownsScored >= knockdownsForKO) EndMatch(Result.Win, "Knockout!");
-            else if (Stats.knockdownsTaken >= knockdownsForKO) EndMatch(Result.Loss, "Knocked out");
+            // Three ways to lose by knockout: one heavy hit, three knockdowns in a round, or not getting up.
+            if (powerKo)
+            {
+                EndMatch(opponentDown ? Result.Win : Result.Loss, "Knockout!", KnockoutType.PowerKO);
+                return;
+            }
+            if ((opponentDown ? _opponentKdRound : _playerKdRound) >= knockdownsForTKO)
+            {
+                EndMatch(opponentDown ? Result.Win : Result.Loss, $"TKO: {knockdownsForTKO} knockdowns in one round", KnockoutType.TKO);
+                return;
+            }
+
+            if (opponentDown)
+            {
+                PhaseTimeLeft = opponentCountSeconds;
+                var chance = OpponentFailChanceFor(_opponentKdTotal);
+                _opponentStaysDown = UnityEngine.Random.value < chance;
+                Debug.Log($"[Knockdown] Opponent down (#{_opponentKdTotal} of the match): {chance:P0} chance it can't get up, rolled {(_opponentStaysDown ? "stays down" : "gets up")}");
+            }
+            else
+            {
+                PhaseTimeLeft = recoverySeconds;
+                RecoveryProgress = 0f;
+                // This knockdown counts fully; earlier rounds' knockdowns count less after each break.
+                RecoveryLevel = 0f;
+                foreach (var round in _playerKdRounds) RecoveryLevel += Mathf.Pow(knockdownFadePerBreak, Round - round);
+                RecoverySecondsNeeded = Mathf.Min(recoveryMaxSeconds, recoveryBaseSeconds + recoveryExtraSecondsPerLevel * (RecoveryLevel - 1f));
+                Debug.Log($"[Knockdown] Player down: level {RecoveryLevel:F2}, needs {RecoverySecondsNeeded:F1} s in the circles within {recoverySeconds:F0} s");
+            }
+        }
+
+        /// <summary>Chance the opponent can't get up from its Nth knockdown of the match: 0, 10%, 20%... (Hard: breaks lower it).</summary>
+        private float OpponentFailChanceFor(int knockdownNumber)
+        {
+            var chance = (knockdownNumber - 1) * opponentFailStep;
+            if (Difficulty == Difficulty.Hard) chance -= _breaksPassed * hardBreakRelief;
+            return Mathf.Clamp01(chance);
+        }
+
+        /// <summary>
+        /// Called by the recovery mini-game while the player is down. <paramref name="glovesInCircles"/> is 0, 1 or 2;
+        /// <paramref name="dt"/> seconds with that many gloves in a circle. Both gloves in = full speed, one = half.
+        /// </summary>
+        public void AddRecovery(int glovesInCircles, float dt)
+        {
+            if (CurrentPhase != Phase.Knockdown || !PlayerIsDown) return;
+            RecoveryProgress = Mathf.Clamp01(RecoveryProgress + dt * glovesInCircles * 0.5f / Mathf.Max(RecoverySecondsNeeded, 0.1f));
         }
 
         private void GetUpFromKnockdown()
@@ -384,16 +490,19 @@ namespace SportsMayhem.Boxing
             }
 
             Round++;
+            _breaksPassed++;
+            _playerKdRound = _opponentKdRound = 0; // three knockdowns count within one round
             PlayerHealth = Mathf.Min(maxHealth, PlayerHealth + healthBetweenRounds);
             OpponentHealth = Mathf.Min(maxHealth, OpponentHealth + healthBetweenRounds);
             CurrentPhase = Phase.RoundBreak;
             PhaseTimeLeft = breakSeconds;
         }
 
-        private void EndMatch(Result result, string reason)
+        private void EndMatch(Result result, string reason, KnockoutType ending = KnockoutType.None)
         {
             MatchResult = result;
             ResultReason = reason;
+            Ending = ending;
             CurrentPhase = Phase.MatchOver;
             if (result == Result.Win) opponent.KnockDown();
             else opponent.SetFighting(false);

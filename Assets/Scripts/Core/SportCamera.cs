@@ -17,12 +17,16 @@ namespace SportsMayhem.Core
         private Vector3 _basePosition;
         private Quaternion _baseRotation;
         private float _shake;
+        private float _fall;
 
         private void Awake()
         {
             _basePosition = transform.position;
             _baseRotation = transform.rotation;
         }
+
+        /// <summary>0..1: 1 = the camera has dropped to the canvas (the player was knocked down). Smoothed.</summary>
+        public float FallTarget { get; set; }
 
         public void AddShake(float amount) => _shake = Mathf.Min(maxShake, _shake + amount);
 
@@ -35,8 +39,13 @@ namespace SportsMayhem.Core
             var t = Time.unscaledTime * 40f;
             var shake = new Vector3(Mathf.PerlinNoise(t, 0f) - 0.5f, Mathf.PerlinNoise(0f, t) - 0.5f, 0f) * (_shake * 2f);
 
-            transform.SetPositionAndRotation(_basePosition + body + _baseRotation * shake,
-                _baseRotation * Quaternion.Euler(shake.y * 20f, shake.x * 20f, -body.x * 6f));
+            // Knocked down: sink fast, then settle; look up and tilt a little (sways while dizzy).
+            _fall = Mathf.MoveTowards(_fall, FallTarget, dt * (FallTarget > _fall ? 2.5f : 1.2f));
+            var sway = Mathf.Sin(Time.unscaledTime * 1.7f) * _fall;
+            var fallOffset = new Vector3(sway * 0.05f, -0.7f * _fall, 0.15f * _fall);
+
+            transform.SetPositionAndRotation(_basePosition + body + _baseRotation * (shake + fallOffset),
+                _baseRotation * Quaternion.Euler(shake.y * 20f - 14f * _fall, shake.x * 20f, -body.x * 6f + sway * 6f + 8f * _fall));
         }
     }
 }

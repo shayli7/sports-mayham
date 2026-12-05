@@ -56,7 +56,10 @@ namespace SportsMayhem.Boxing
             {
                 case HitOutcome.Missed: Add("MISS", new Color(1f, 1f, 1f, 0.7f), x, 0.45f); break;
                 case HitOutcome.Blocked: Add("BLOCKED", Color.gray, x, 0.42f); break;
-                case HitOutcome.Hit: Add($"{punch.Name.ToUpper()}  {result.damage:F0}  ({punch.force:F0} N)", Color.white, x, 0.38f); break;
+                case HitOutcome.Hit:
+                    if (result.damage >= 9f) Add($"HEAVY {punch.Name.ToUpper()}!  {result.damage:F0}  ({punch.force:F0} N)", new Color(1f, 0.6f, 0.15f), x, 0.38f);
+                    else Add($"{punch.Name.ToUpper()}  {result.damage:F0}  ({punch.force:F0} N)", Color.white, x, 0.38f);
+                    break;
                 case HitOutcome.Counter: Add($"COUNTER!  {result.damage:F0}  ({punch.force:F0} N)", new Color(1f, 0.85f, 0.2f), x, 0.34f); break;
                 case HitOutcome.Interrupt: Add($"INTERRUPTED!  {result.damage:F0}  ({punch.force:F0} N)", new Color(0.4f, 1f, 0.5f), x, 0.34f); break;
             }
@@ -134,8 +137,12 @@ namespace SportsMayhem.Boxing
                     DrawGuardIndicator(w, h);
                     break;
                 case BoxingMatch.Phase.Knockdown:
-                    Center(match.PlayerIsDown ? "You're down!\nGet ready..." : "Knockdown!", _big, h * 0.3f,
-                        match.PlayerIsDown ? new Color(1f, 0.4f, 0.4f) : new Color(1f, 0.85f, 0.2f));
+                    // The player's own count is drawn by KnockdownRecovery (circles and timer).
+                    if (!match.PlayerIsDown)
+                    {
+                        var count = Mathf.Clamp(Mathf.CeilToInt((1f - match.PhaseTimeLeft / match.OpponentCountSeconds) * 10f), 1, 10);
+                        Center($"Knockdown!\n{count}", _big, h * 0.3f, new Color(1f, 0.85f, 0.2f));
+                    }
                     break;
                 case BoxingMatch.Phase.RoundBreak:
                     Center($"End of round {match.Round - 1}\nNext round in {Mathf.CeilToInt(match.PhaseTimeLeft)}", _medium, h * 0.3f, Color.white);
@@ -258,7 +265,10 @@ namespace SportsMayhem.Boxing
             var title = match.MatchResult == BoxingMatch.Result.Win ? "YOU WIN!" : match.MatchResult == BoxingMatch.Result.Loss ? "YOU LOSE" : "DRAW";
             var color = match.MatchResult == BoxingMatch.Result.Win ? new Color(1f, 0.85f, 0.2f) : Color.white;
             Center(title, _big, h * 0.12f, color);
-            Center(match.ResultReason, _medium, h * 0.25f, Color.white);
+            var ending = match.Ending == BoxingMatch.KnockoutType.TKO ? "TKO  ·  " :
+                         match.Ending == BoxingMatch.KnockoutType.PowerKO ? "KO  ·  " :
+                         match.Ending == BoxingMatch.KnockoutType.CountOut ? "KO (count)  ·  " : "";
+            Center(ending + match.ResultReason, _medium, h * 0.25f, Color.white);
 
             var s = match.Stats;
             Center($"Punches thrown: {s.punchesThrown}    Landed: {s.punchesLanded}    Missed: {s.punchesMissed}    Accuracy: {s.Accuracy:P0}\n" +

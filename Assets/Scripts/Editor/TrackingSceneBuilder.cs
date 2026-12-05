@@ -96,6 +96,8 @@ namespace SportsMayhem.EditorTools
             var blocks = game.AddComponent<BlockResolver>();
             var blockDebug = game.AddComponent<BlockDebugView>();
             var contact = game.AddComponent<PunchContact>();
+            var recovery = game.AddComponent<KnockdownRecovery>();
+            SetReferences(recovery, ("match", match), ("player", avatar), ("boxingCamera", boxingCamera));
             SetReferences(punches, ("tracker", tracker));
             SetReferences(defense, ("tracker", tracker));
             SetReferences(windup, ("tracker", tracker), ("defense", defense));

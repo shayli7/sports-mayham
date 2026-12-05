@@ -11,6 +11,20 @@ FPS from dim light; all of those were fixed). It has **not** been tested on a ph
 compile-checked against hand-written stand-ins for the Unity and MediaPipe APIs, and the pure maths was tested separately.
 Treat every number below as a first guess to tune.
 
+## Knockdowns and knockouts (newest)
+Not compiled or run in Unity yet; all numbers are Inspector fields on `Boxing Match` ("Knockdowns and knockouts") and are first guesses. Regenerate the scene (adds `Knockdown Recovery`).
+Three ways to end a fight by knockout, for either boxer (`BoxingMatch.Ending`):
+1. **TKO**: 3 knockdowns of the same boxer within one round (counts reset at each round).
+2. **KO from one heavy hit**: a hit that brings health to 0 with damage >= 14 (player punches, after quality/stamina/counter multipliers) or >= 12.5 (opponent, so only Hard-mode hits can). No count, the match ends (slow motion).
+3. **Count-out**: not getting up after a knockdown.
+
+**Player down** (`KnockdownRecovery`, `BoxingMatch.AddRecovery`): 10 s to get up. The camera drops to the canvas (`SportCamera.FallTarget`), the picture turns blurry and doubled (a low-resolution second camera drawn twice, offset) and the edges go red (heartbeat pulse).
+After 0.6 s two glowing circles appear around where the gloves are and drift around; both gloves inside = full progress speed, one = half. Needs `Recovery Base Seconds` (3 s) of both gloves inside, plus 1.5 s per "level", max 8 s.
+Level = sum over the player's knockdowns of 0.6^(rounds ago): this knockdown counts 1, one from the previous round 0.6, two rounds ago 0.36. So more knockdowns = harder (smaller, faster circles, more time needed), and each round break eases it. Time out = KO. Getting up gives 45 health.
+**Opponent down**: the referee counts 6 s (shown as 1 to 10). Chance it can't get up = 0% for its 1st knockdown of the match, 10% for the 2nd, +10% each. On **Hard only**, each break between rounds lowers the chance by 10 points. The roll is logged (`[Knockdown]`).
+Heavy punches (damage >= 9) feel heavier (`BoxingFeel`): longer freeze, bigger shake, layered thud, harder head snap; a one-hit KO triggers slow motion.
+"Split" screen is interpreted as double vision (two offset copies of the picture); say if a different effect was meant.
+
 ## Latest changes: stamina, block durability, wind-up stun
 Three mechanics were added after the first playable. **Not compiled or run in Unity yet**; the numbers are guesses. Regenerate the scene (**Create Boxing Scene**) to get the new `Windup Detector`.
 
@@ -33,8 +47,7 @@ Renamed Inspector fields on `Boxing Match`: `Clean Block Leak` / `Partial Block 
 
 ## How a match plays
 - Third-person camera behind the player's robot (see-through body, solid gloves), opponent robot in front, ring around.
-- 3 rounds x 60 s, 6 s break (+20 health each). Health 100 each. Health 0 = knockdown (3.5 s, get up with 45 health). **3 knockdowns = KO.**
-  After round 3: points decision (knockdowns first, then damage dealt).
+- 3 rounds x 60 s, 6 s break (+20 health each). Health 100 each. Health 0 = knockdown (see "Knockdowns and knockouts"). After round 3: points decision (knockdowns first, then damage dealt).
 - Player moves: punches (jab/cross = straight, hooks, uppercuts, head or body), **guard** (both hands up at the face), **dodge** (step aside or duck).
 - The opponent **telegraphs** every attack (wind-up with a glowing glove and a "!" for 0.6 to 1.1 s), then strikes, then stays open for a **counter** (x1.5 damage). Hitting during the wind-up interrupts it (x1.2) and stuns it 1.25 s.
 - Several clean hits in a row stagger the opponent; it guards more when punched repeatedly.

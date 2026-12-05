@@ -23,6 +23,15 @@ namespace SportsMayhem.Boxing
         [SerializeField] private float lightHitStop = 0.04f;
         [SerializeField] private float heavyHitStop = 0.09f;
 
+        [Header("Heavy punches")]
+        [Tooltip("A landed punch with at least this much damage feels heavy: longer freeze, bigger shake, double thud.")]
+        [SerializeField] private float heavyDamage = 9f;
+        [SerializeField] private float crushingHitStop = 0.15f;
+        [SerializeField] private float crushingShake = 0.09f;
+        [Tooltip("Slow motion (time scale and real seconds) when a single heavy hit knocks someone out.")]
+        [SerializeField] private float koSlowMotionScale = 0.2f;
+        [SerializeField] private float koSlowMotionSeconds = 1.6f;
+
         [Header("Shake")]
         [SerializeField] private float landedShake = 0.03f;
         [SerializeField] private float takenShake = 0.12f;
@@ -59,6 +68,7 @@ namespace SportsMayhem.Boxing
             match.Knockdown += OnKnockdown;
             match.RoundStarted += OnBell;
             match.RoundEnded += OnBell;
+            match.MatchEnded += OnMatchEnded;
         }
 
         private void OnDisable()
@@ -69,6 +79,7 @@ namespace SportsMayhem.Boxing
             match.Knockdown -= OnKnockdown;
             match.RoundStarted -= OnBell;
             match.RoundEnded -= OnBell;
+            match.MatchEnded -= OnMatchEnded;
         }
 
         private void Update()
@@ -94,10 +105,16 @@ namespace SportsMayhem.Boxing
                 case HitOutcome.Hit:
                 case HitOutcome.Counter:
                 case HitOutcome.Interrupt:
-                    var heavy = result.outcome != HitOutcome.Hit || punch.power > 0.75f;
-                    Play(heavy ? _heavyPunch : _punch);
-                    HitStop(heavy ? heavyHitStop : lightHitStop);
-                    Shake(landedShake * (heavy ? 1.6f : 1f));
+                    var crushing = result.damage >= heavyDamage;
+                    var heavy = crushing || result.outcome != HitOutcome.Hit || punch.power > 0.75f;
+                    Play(heavy ? _heavyPunch : _punch, crushing ? 1.3f : 1f);
+                    if (crushing)
+                    {
+                        Play(_heavyPunch, 0.8f); // layered thud
+                        Play(_crowd, 0.35f);
+                    }
+                    HitStop(crushing ? crushingHitStop : heavy ? heavyHitStop : lightHitStop);
+                    Shake(crushing ? crushingShake : landedShake * (heavy ? 1.6f : 1f));
                     break;
             }
         }
@@ -132,6 +149,17 @@ namespace SportsMayhem.Boxing
             if (!opponentDown) DamageFlash = 1f;
         }
 
+        private void OnMatchEnded()
+        {
+            if (match.Ending == BoxingMatch.KnockoutType.None) return;
+            Play(_crowd);
+            if (match.Ending == BoxingMatch.KnockoutType.PowerKO)
+            {
+                Shake(crushingShake * 2f);
+                HitStop(koSlowMotionSeconds, koSlowMotionScale);
+            }
+        }
+
         private void OnBell() => Play(_bell, 0.8f);
 
         private void Play(AudioClip clip, float scale = 1f)
@@ -144,16 +172,16 @@ namespace SportsMayhem.Boxing
             if (boxingCamera != null) boxingCamera.AddShake(amount);
         }
 
-        private void HitStop(float seconds)
+        private void HitStop(float seconds, float timeScale = 0.05f)
         {
             if (seconds <= 0f || (calibration != null && calibration.IsPaused)) return;
             if (_hitStop != null) StopCoroutine(_hitStop);
-            _hitStop = StartCoroutine(HitStopRoutine(seconds));
+            _hitStop = StartCoroutine(HitStopRoutine(seconds, timeScale));
         }
 
-        private IEnumerator HitStopRoutine(float seconds)
+        private IEnumerator HitStopRoutine(float seconds, float timeScale)
         {
-            Time.timeScale = 0.05f;
+            Time.timeScale = timeScale;
             yield return new WaitForSecondsRealtime(seconds);
             // Don't undo a tracking-lost pause that started meanwhile.
             if (calibration == null || !calibration.IsPaused) Time.timeScale = 1f;
